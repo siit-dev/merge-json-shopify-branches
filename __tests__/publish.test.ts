@@ -106,7 +106,7 @@ const createLogger = (): jest.Mocked<PostMergeHookLogger> => ({
   error: jest.fn()
 })
 
-// A merger whose validateJson records what it saw and whose commit makes a
+// A merger whose collectJsonValidationErrors records what it saw and whose commit makes a
 // real commit, like GitMerger.commit().
 const createMerger = (
   repository: string,
@@ -115,7 +115,7 @@ const createMerger = (
   const seen: Record<string, string>[] = []
   return {
     seen,
-    validateJson: jest.fn(async (files: string[]) => {
+    collectJsonValidationErrors: jest.fn(async (files: string[]) => {
       const snapshot: Record<string, string> = {}
       for (const file of files) {
         const absolute = path.join(repository, file)
@@ -125,6 +125,15 @@ const createMerger = (
       }
       seen.push(snapshot)
       return isValid
+        ? []
+        : [
+            {
+              filePath: 'templates/index.json',
+              message: 'New error',
+              startRow: 1,
+              startColumn: 1
+            }
+          ]
     }),
     commit: jest.fn(async () => {
       git(repository, ['commit', '-q', '-m', '[AUTOMATED] Sync'])
@@ -175,7 +184,7 @@ describe('finishMerge', () => {
     )
 
     expect(result).toEqual({hasCommitted: true, error: null})
-    expect(merger.validateJson).toHaveBeenCalledTimes(1)
+    expect(merger.collectJsonValidationErrors).toHaveBeenCalledTimes(1)
     const validated = merger.seen[0]
     // The hook's output existed when validation ran.
     expect(validated['templates/hook.json']).toBe('{"from": "hook"}\n')
@@ -235,11 +244,81 @@ describe('finishMerge', () => {
     )
 
     expect(result).toEqual({hasCommitted: true, error: null})
-    expect(merger.validateJson).toHaveBeenCalledTimes(1)
+    expect(merger.collectJsonValidationErrors).toHaveBeenCalledTimes(1)
     expect(merger.commit).toHaveBeenCalledTimes(1)
-    expect(logger.warning.mock.calls).toContainEqual([
-      'Shopify Theme Check reported the errors above. Committing anyway, because fail-on-invalid-json is false.'
+    expect(logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Committing because fail-on-invalid-json is false.'
+      )
+    )
+  })
+
+  test('reports existing errors and allows an unrelated change', async () => {
+    const fixture = createFixture()
+    const merger = createMerger(fixture.repository)
+    const issue = {
+      filePath: 'locales/en.default.json',
+      message: 'Existing translation error',
+      startRow: 15,
+      startColumn: 1
+    }
+    merger.collectJsonValidationErrors.mockResolvedValueOnce([issue])
+    const logger = createLogger()
+    const result = await finishMerge(
+      options(fixture, merger, {
+        existingJsonErrors: [{...issue, startRow: 10}],
+        logger
+      })
+    )
+
+    expect(result).toEqual({hasCommitted: true, error: null})
+    expect(logger.warning).toHaveBeenCalledWith(
+      'Shopify Theme Check found 1 existing JSON error(s).'
+    )
+  })
+
+  test('blocks another occurrence of an existing error', async () => {
+    const fixture = createFixture()
+    const merger = createMerger(fixture.repository)
+    const issue = {
+      filePath: 'locales/en.default.json',
+      message: 'Duplicate error',
+      startRow: 15,
+      startColumn: 1
+    }
+    merger.collectJsonValidationErrors.mockResolvedValueOnce([
+      issue,
+      {...issue, startRow: 16}
     ])
+    const result = await finishMerge(
+      options(fixture, merger, {existingJsonErrors: [issue]})
+    )
+
+    expect(result.hasCommitted).toBe(false)
+    expect(merger.commit).not.toHaveBeenCalled()
+  })
+
+  test('blocks malformed schema written by a hook before invoking Theme Check', async () => {
+    const fixture = createFixture()
+    const merger = createMerger(fixture.repository)
+    const hook = fixture.hook(
+      "fs.writeFileSync('locales/fr.schema.json', '{ broken')"
+    )
+    const result = await finishMerge(
+      options(fixture, merger, {
+        hooks: {
+          postMergeNodeScript: '',
+          postMergeScript: hook,
+          continueOnError: false
+        },
+        failOnInvalidJson: false
+      })
+    )
+
+    expect(result.hasCommitted).toBe(false)
+    expect(result.error).toContain('locales/fr.schema.json')
+    expect(merger.collectJsonValidationErrors).not.toHaveBeenCalled()
+    expect(merger.commit).not.toHaveBeenCalled()
   })
 
   test('a failing hook publishes nothing', async () => {
@@ -258,7 +337,7 @@ describe('finishMerge', () => {
       )
     ).rejects.toThrow('post-merge script failed')
 
-    expect(merger.validateJson).not.toHaveBeenCalled()
+    expect(merger.collectJsonValidationErrors).not.toHaveBeenCalled()
     expect(merger.commit).not.toHaveBeenCalled()
     expect(git(fixture.repository, ['rev-parse', 'HEAD'])).toBe(
       fixture.startCommit
@@ -282,7 +361,7 @@ describe('finishMerge', () => {
     expect(result.error).toBe(
       `"main" moved on "origin" from ${fixture.startCommit} to ${movedTo} during the run. Nothing was committed; the next run merges from the new head.`
     )
-    expect(merger.validateJson).toHaveBeenCalledTimes(1)
+    expect(merger.collectJsonValidationErrors).toHaveBeenCalledTimes(1)
     expect(merger.commit).not.toHaveBeenCalled()
     expect(git(fixture.repository, ['rev-parse', 'HEAD'])).toBe(
       fixture.startCommit
@@ -339,7 +418,7 @@ describe('finishMerge', () => {
     )
 
     expect(result).toEqual({hasCommitted: true, error: null})
-    expect(merger.validateJson).not.toHaveBeenCalled()
+    expect(merger.collectJsonValidationErrors).not.toHaveBeenCalled()
   })
 
   test('without create-commit, validates the hook output but stages and commits nothing', async () => {
@@ -433,11 +512,11 @@ describe('head guard', () => {
         'templates/**/*.json',
         'locales/*.json',
         ''
-      ]).sort()
+      ]).paths.sort()
     ).toEqual(['templates/index.json'])
   })
 
-  test('leaves schema files out, tracked or changed', () => {
+  test('includes changed schema files and skips unchanged schema files', () => {
     const fixture = createFixture()
     writeFile(path.join(fixture.repository, 'locales/fr.schema.json'), '{}\n')
     writeFile(
@@ -458,10 +537,12 @@ describe('head guard', () => {
         'templates/**/*.json',
         'locales/*.json',
         'config/*.json'
-      ]).sort()
+      ]).paths.sort()
     ).toEqual([
       'config/settings_data.json',
+      'locales/de.schema.json',
       'locales/en.default.json',
+      'locales/fr.schema.json',
       'templates/index.json'
     ])
   })

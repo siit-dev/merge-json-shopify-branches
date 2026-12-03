@@ -114,7 +114,7 @@ jobs:
 | `require-baseline`               | Stop instead of guessing a merge base when a path has no baseline entry (see [Merge baseline](#merge-baseline)) | `false` |
 | `live-deploy-commit-pattern`     | JavaScript regular expression (no flags) matched against the full message of `live-mirror` commits to find deploys | Leave blank for the library default, `^Sync from production` |
 | `seed`                           | Run the baseline seed instead of a merge (see [Seeding the baseline](#seeding-the-baseline)) | `false` |
-| `fail-on-invalid-json`           | Commit nothing when Shopify Theme Check reports errors in the merged JSON (see [Publishing](#publishing)) | `false` |
+| `fail-on-invalid-json`           | Stop on new Shopify Theme Check JSON errors (see [Publishing](#publishing)) | `true` |
 | `seed-decisions-file`            | Seed mode: reviewed decisions file (JSON), absolute or relative to the repository root; a file inside the repository must be committed | Leave blank to only report the differences |
 
 ## Outputs
@@ -174,7 +174,7 @@ The action owns validation and the commit, whatever a config file says:
 
 1. The merge (or the seed) runs. A conflict or a merge error publishes nothing.
 2. The post-merge hooks run. A failing hook publishes nothing, unless the hooks continue on error.
-3. Everything is staged, and Shopify Theme Check validates the final tree: every file matching `json-paths`, plus every JSON file the merge or a hook added or changed. Schema files (`*.schema.json`, `*_schema.json`) are left out. With `fail-on-invalid-json: true`, errors publish nothing. On v1 the input defaults to `false`: the errors are logged as warnings and the commit goes ahead. Until 1.0.29, v1 ran Theme Check outside the theme, so it never reported anything; the default keeps that behaviour. Turn the input on once a repository's Theme Check is clean.
+3. The action checks the syntax of changed JSON, including schema files. Shopify Theme Check compares the clean `main` tree against the final tree after the hooks. It checks paths matching `json-paths` and changed JSON files, while skipping unchanged schema files. Existing errors are reported but do not prevent publication. New errors block publication. Set `fail-on-invalid-json: false` to warn about new Theme Check findings. Malformed changed JSON still blocks publication when JSON validation is enabled.
 4. The action commits only on the `main` commit the run started from (the `mainHead` output, as library 1.1.0 reports it). If HEAD is no longer `main` at that commit, for example because a hook committed, or if `origin` has moved `main` since, the run fails and commits nothing. The next run merges from the new head. Without an `origin` remote, only the local head is checked.
 
 With `create-commit: false`, steps 1 to 3 still run, but nothing is staged or committed.

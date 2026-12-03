@@ -1,3 +1,8 @@
+import {JsonValidationError} from '@smartimpact-it/json-merge-shopify'
+import {readFileSync} from 'fs'
+import {parse, printParseErrorCode} from 'jsonc-parser'
+import type {ParseError} from 'jsonc-parser'
+import {resolve} from 'path'
 import {execFileSync} from 'child_process'
 import {GitStagingExecutor, stageAndCommitPostMergeChanges} from './git-staging'
 import {
@@ -9,7 +14,7 @@ import {
 
 // The parts of GitMerger this module needs.
 export interface PublishingMerger {
-  validateJson(paths: string[]): Promise<boolean>
+  collectJsonValidationErrors(paths?: string[]): Promise<JsonValidationError[]>
   commit(): Promise<boolean>
 }
 
@@ -63,9 +68,8 @@ export const readBranchHead = (
   }
 }
 
-// Schema files (locales/*.schema.json, config/settings_schema.json) are not
-// merged, and Theme Check reports translation coverage in them that a merge
-// cannot affect. The library never selected them for validation either.
+// A sync normally leaves schema files alone. A hook can still write one,
+// in which case its syntax and new Theme Check errors must be checked.
 const isSchemaFile = (file: string): boolean =>
   file.endsWith('.schema.json') || file.endsWith('_schema.json')
 
@@ -73,14 +77,14 @@ const isSchemaFile = (file: string): boolean =>
  * The JSON files to validate in the final tree: every file in the index or
  * the working tree that matches `jsonPaths`, plus every added or changed
  * JSON file, so that JSON a post-merge hook wrote outside `jsonPaths` is
- * validated too. Schema files are left out, as the library does. Paths are
- * relative to `gitRoot`.
+ * validated too. Unchanged schema files are left out. Paths are relative to
+ * `gitRoot`.
  */
 export const listJsonFilesToValidate = (
   gitRoot: string,
   jsonPaths: string[],
   executor: GitStagingExecutor = execFileSync
-): string[] => {
+): {paths: string[]; changedPaths: string[]} => {
   const pathspecs = jsonPaths
     .map(jsonPath => jsonPath.trim())
     .filter(jsonPath => jsonPath.length > 0)
@@ -113,10 +117,65 @@ export const listJsonFilesToValidate = (
     git(executor, gitRoot, ['ls-files', '-z', '--others', '--exclude-standard'])
   )
 
-  return unique([
-    ...matching,
-    ...[...changed, ...untracked].filter(file => file.endsWith('.json'))
-  ]).filter(file => !isSchemaFile(file))
+  const changedPaths = unique(
+    [...changed, ...untracked].filter(file => file.endsWith('.json'))
+  )
+  return {
+    paths: unique([
+      ...matching.filter(file => !isSchemaFile(file)),
+      ...changedPaths
+    ]),
+    changedPaths
+  }
+}
+
+function checkJsonSyntax(gitRoot: string, paths: string[]): void {
+  const invalidFiles: string[] = []
+  for (const file of paths) {
+    // Shopify theme files can start with generated comments. Parsing JSONC
+    // accepts those and still rejects broken JSON even if ValidJSON is off.
+    const errors: ParseError[] = []
+    parse(readFileSync(resolve(gitRoot, file), 'utf8'), errors, {
+      allowTrailingComma: true
+    })
+    if (errors.length > 0) {
+      const first = errors[0]
+      invalidFiles.push(
+        `  - ${file} (${printParseErrorCode(first.error)}, offset ${
+          first.offset
+        })`
+      )
+    }
+  }
+  if (invalidFiles.length > 0) {
+    throw new PublishBlockedError(
+      `Invalid JSON in changed files:\n${invalidFiles.join('\n')}`
+    )
+  }
+}
+
+function findNewJsonErrors(
+  gitRoot: string,
+  before: JsonValidationError[],
+  after: JsonValidationError[]
+): JsonValidationError[] {
+  // A line number can move when a file is edited. Match path and message,
+  // while counting repeated errors so another occurrence still fails.
+  const key = (issue: JsonValidationError): string =>
+    JSON.stringify([resolve(gitRoot, issue.filePath), issue.message])
+  const existing = new Map<string, number>()
+  for (const issue of before) {
+    const id = key(issue)
+    existing.set(id, (existing.get(id) ?? 0) + 1)
+  }
+
+  return after.filter(issue => {
+    const id = key(issue)
+    const remaining = existing.get(id) ?? 0
+    if (remaining === 0) return true
+    existing.set(id, remaining - 1)
+    return false
+  })
 }
 
 export interface MainHeadGuardOptions {
@@ -217,8 +276,9 @@ export interface FinishMergeOptions {
   mergedFiles: string[]
   startCommit: string | null
   checkJsonValidity: boolean
-  // When false, Theme Check errors are reported as warnings and the commit
-  // goes ahead. Defaults to true.
+  existingJsonErrors?: JsonValidationError[] | Error
+  // When false, new Theme Check diagnostics are warnings. JSON syntax errors
+  // still stop publication. Defaults to true.
   failOnInvalidJson?: boolean
   createCommit: boolean
   hooks: PostMergeHookOptions
@@ -248,6 +308,7 @@ export const finishMerge = async ({
   mergedFiles,
   startCommit,
   checkJsonValidity,
+  existingJsonErrors = [],
   failOnInvalidJson = true,
   createCommit,
   hooks,
@@ -266,20 +327,50 @@ export const finishMerge = async ({
 
   const validateFinalTree = async (): Promise<void> => {
     if (!checkJsonValidity) return
-    const files = listJsonFilesToValidate(gitRoot, jsonPaths, executor)
-    logger.info(
-      `Validating ${files.length} JSON files in the final tree, after the post-merge hooks...`
+    const {paths, changedPaths} = listJsonFilesToValidate(
+      gitRoot,
+      jsonPaths,
+      executor
     )
-    if (!(await merger.validateJson(files))) {
-      if (failOnInvalidJson) {
-        throw new PublishBlockedError(
-          'There are errors in the JSON files. Please fix them first.'
-        )
-      }
-      logger.warning(
-        'Shopify Theme Check reported the errors above. Committing anyway, because fail-on-invalid-json is false.'
+    checkJsonSyntax(gitRoot, changedPaths)
+
+    if (existingJsonErrors instanceof Error) {
+      throw new PublishBlockedError(
+        `Could not validate main before the merge: ${existingJsonErrors.message}`
       )
     }
+    logger.info(
+      `Validating ${paths.length} JSON files in the final tree, after the post-merge hooks...`
+    )
+    const finalErrors = await merger.collectJsonValidationErrors(paths)
+    const introduced = findNewJsonErrors(
+      gitRoot,
+      existingJsonErrors,
+      finalErrors
+    )
+    const existingCount = finalErrors.length - introduced.length
+    if (existingCount > 0) {
+      logger.warning(
+        `Shopify Theme Check found ${existingCount} existing JSON error(s).`
+      )
+    }
+    if (introduced.length === 0) return
+    const details = introduced
+      .map(
+        issue =>
+          `  - ${issue.filePath} (${issue.startRow}:${issue.startColumn} - ${issue.message})`
+      )
+      .join('\n')
+    if (!failOnInvalidJson) {
+      logger.warning(
+        `Shopify Theme Check found new JSON errors. Committing because fail-on-invalid-json is false.\n${details}`
+      )
+      return
+    }
+    logger.error(`Shopify Theme Check found new JSON errors:\n${details}`)
+    throw new PublishBlockedError(
+      'There are errors in the JSON files. Please fix them first.'
+    )
   }
 
   try {

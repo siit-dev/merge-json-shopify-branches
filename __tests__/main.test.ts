@@ -101,7 +101,7 @@ const runActionWithInputs = async (
               }
             }),
             commit: async () => false,
-            validateJson: async () => true,
+            collectJsonValidationErrors: async () => [],
             ...instance
           }
           instances.push(merger)
@@ -167,7 +167,7 @@ describe('merger options', () => {
       'live-deploy-commit-pattern': undefined,
       seed: 'false',
       'seed-decisions-file': undefined,
-      'fail-on-invalid-json': 'false'
+      'fail-on-invalid-json': 'true'
     }
     for (const [input, defaultValue] of Object.entries(inputs)) {
       expect(actionDefinition.inputs[input].default).toBe(defaultValue)
@@ -216,14 +216,15 @@ describe('publishing after the merge', () => {
     expect(run.setFailed).not.toHaveBeenCalled()
   })
 
-  test('passes fail-on-invalid-json to the publishing step (off by default on v1)', async () => {
+  test('blocks new Theme Check errors by default and supports the v1 opt-out', async () => {
     expect(finishOptions(await runActionWithInputs({})).failOnInvalidJson).toBe(
-      false
+      true
     )
     expect(
-      finishOptions(await runActionWithInputs({'fail-on-invalid-json': 'true'}))
-        .failOnInvalidJson
-    ).toBe(true)
+      finishOptions(
+        await runActionWithInputs({'fail-on-invalid-json': 'false'})
+      ).failOnInvalidJson
+    ).toBe(false)
   })
 
   test('skips final validation when check-json-validity is false', async () => {
@@ -435,7 +436,7 @@ describe('seed mode', () => {
       )
 
       expect(run.merger.run).not.toHaveBeenCalled()
-      expect(applySeed).toHaveBeenCalledWith(decisions)
+      expect(applySeed).toHaveBeenCalledWith(decisions, expect.any(Function))
       expect(finishOptions(run)).toEqual(
         expect.objectContaining({
           startCommit: 'seed-head',

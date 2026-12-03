@@ -4,6 +4,7 @@ import {
   GitMerger,
   GitMergerOptions,
   GitMergerResult,
+  JsonValidationError,
   Logger
 } from '@smartimpact-it/json-merge-shopify'
 import {execSync} from 'child_process'
@@ -39,7 +40,7 @@ const defaults: Record<string, string> = {
   'live-deploy-commit-pattern': '',
   seed: 'false',
   'seed-decisions-file': '',
-  'fail-on-invalid-json': 'false'
+  'fail-on-invalid-json': 'true'
 }
 
 // Options added after the library version this action was first typed
@@ -323,6 +324,17 @@ async function run(): Promise<void> {
     merger.checkJsonValidity = false
     merger.createCommit = false
 
+    let existingJsonErrors: JsonValidationError[] | Error = []
+    const beforeWrite = jsonValidityEnabled
+      ? async () => {
+          try {
+            existingJsonErrors = await merger.collectJsonValidationErrors()
+          } catch (error) {
+            existingJsonErrors = new Error(describeError(error))
+          }
+        }
+      : undefined
+
     // The main commit this run builds on. Library 1.1.0 reports it as
     // mainHead; older releases do not, so read it here too. If main is not
     // checked out yet, the merger creates it, and it is read afterwards.
@@ -346,11 +358,12 @@ async function run(): Promise<void> {
         result = await applySeed(
           merger as unknown as SeedCapableMerger,
           path.resolve(gitRoot, seedDecisionsFile),
-          core
+          core,
+          beforeWrite
         )
       } else {
         core.info('Running the GitMerger...')
-        result = await merger.run()
+        result = await merger.run(beforeWrite)
       }
     } catch (error) {
       // The seed reports every refusal (a dirty work tree, an undecided or
@@ -377,6 +390,7 @@ async function run(): Promise<void> {
         mergedFiles: result.mergedFiles || [],
         startCommit: mainHead,
         checkJsonValidity: jsonValidityEnabled,
+        existingJsonErrors,
         failOnInvalidJson: failOnInvalidJson === 'true',
         createCommit: createCommitInput !== 'false',
         hooks: postMergeHooks,
