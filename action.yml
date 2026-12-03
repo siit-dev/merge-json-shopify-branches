@@ -100,7 +100,7 @@ inputs:
     default: 'false'
   seed-decisions-file:
     required: false
-    description: 'Seed mode: reviewed decisions file (JSON), absolute or relative to the repository root. The seed applies it and writes the baseline; the action then validates and commits.'
+    description: 'Seed mode: reviewed decisions file (JSON), absolute (for example under RUNNER_TEMP) or relative to the repository root. A file inside the repository must be committed, because the seed refuses a dirty work tree. The seed applies it and writes the baseline; the action then validates and commits.'
 
 outputs:
   hasConflict:

@@ -138,6 +138,14 @@ const getPostMergeHookOptions = (): PostMergeHookOptions => {
   )
 }
 
+// The library reports errors as Error objects (a BaselineError, for
+// instance); outputs need the message, not the object.
+const describeError = (error: unknown): string => {
+  if (!error) return ''
+  if (error instanceof Error) return error.message
+  return String(error)
+}
+
 const logger: Logger = (
   message: string | Error,
   type: 'log' | 'warn' | 'error' | 'success'
@@ -319,27 +327,35 @@ async function run(): Promise<void> {
 
     let result: ActionMergerResult
     let readyToPublish = true
-    if (seed === 'true' && !seedDecisionsFile) {
-      const planned = await planSeed(
-        merger as unknown as SeedCapableMerger,
-        jsonMergeShopify as unknown as SeedLibrary,
-        core
-      )
-      core.info(planned.report)
-      core.setOutput('seedReport', planned.report)
-      core.setOutput('seedDecisionsTemplate', planned.decisionsTemplate)
-      result = {mainHead: planned.plan.mainHead, mergedFiles: []}
-      readyToPublish = false
-    } else if (seed === 'true') {
-      result = await applySeed(
-        merger as unknown as SeedCapableMerger,
-        path.resolve(gitRoot, seedDecisionsFile),
-        core
-      )
-    } else {
-      core.info('Running the GitMerger...')
-      result = await merger.run()
+    try {
+      if (seed === 'true' && !seedDecisionsFile) {
+        const planned = await planSeed(
+          merger as unknown as SeedCapableMerger,
+          jsonMergeShopify as unknown as SeedLibrary,
+          core
+        )
+        core.info(planned.report)
+        core.setOutput('seedReport', planned.report)
+        core.setOutput('seedDecisionsTemplate', planned.decisionsTemplate)
+        result = {mainHead: planned.plan.mainHead, mergedFiles: []}
+        readyToPublish = false
+      } else if (seed === 'true') {
+        result = await applySeed(
+          merger as unknown as SeedCapableMerger,
+          path.resolve(gitRoot, seedDecisionsFile),
+          core
+        )
+      } else {
+        core.info('Running the GitMerger...')
+        result = await merger.run()
+      }
+    } catch (error) {
+      // The seed reports every refusal (a dirty work tree, an undecided or
+      // stale decision) by throwing, and run() can throw too. Report it
+      // through the outputs like any other merge error.
+      result = {hasErrors: true, error, mergedFiles: []}
     }
+    const errorMessage = describeError(result.error)
 
     const mainHead =
       result.mainHead ||
@@ -373,7 +389,7 @@ async function run(): Promise<void> {
       'hasErrors',
       result.hasErrors || publishError ? 'true' : 'false'
     )
-    core.setOutput('error', result.error || publishError || '')
+    core.setOutput('error', errorMessage || publishError || '')
     core.setOutput('hasCommitted', hasCommitted ? 'true' : 'false')
     core.setOutput('mergedFiles', result.mergedFiles || '')
     core.setOutput('log', mergerLog.join('\n'))
@@ -392,8 +408,8 @@ async function run(): Promise<void> {
       core.setFailed('Conflict merging JSON files')
     }
     if (result.hasErrors) {
-      core.error(result.error || 'Error merging JSON files...')
-      core.setFailed(result.error || 'Error merging JSON files')
+      core.error(errorMessage || 'Error merging JSON files...')
+      core.setFailed(errorMessage || 'Error merging JSON files')
     }
     if (publishError) {
       core.setFailed(publishError)
