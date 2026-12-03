@@ -618,11 +618,16 @@ const readBranchHead = (gitRoot, branch, executor = child_process_1.execFileSync
     }
 };
 exports.readBranchHead = readBranchHead;
+// Schema files (locales/*.schema.json, config/settings_schema.json) are not
+// merged, and Theme Check reports translation coverage in them that a merge
+// cannot affect. The library never selected them for validation either.
+const isSchemaFile = (file) => file.endsWith('.schema.json') || file.endsWith('_schema.json');
 /**
  * The JSON files to validate in the final tree: every file in the index or
  * the working tree that matches `jsonPaths`, plus every added or changed
  * JSON file, so that JSON a post-merge hook wrote outside `jsonPaths` is
- * validated too. Paths are relative to `gitRoot`.
+ * validated too. Schema files are left out, as the library does. Paths are
+ * relative to `gitRoot`.
  */
 const listJsonFilesToValidate = (gitRoot, jsonPaths, executor = child_process_1.execFileSync) => {
     const pathspecs = jsonPaths
@@ -651,7 +656,7 @@ const listJsonFilesToValidate = (gitRoot, jsonPaths, executor = child_process_1.
     return unique([
         ...matching,
         ...[...changed, ...untracked].filter(file => file.endsWith('.json'))
-    ]);
+    ]).filter(file => !isSchemaFile(file));
 };
 exports.listJsonFilesToValidate = listJsonFilesToValidate;
 /**
