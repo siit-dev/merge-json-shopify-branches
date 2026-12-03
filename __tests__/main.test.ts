@@ -47,9 +47,12 @@ const runActionWithInputs = async (
   inputs: Record<string, string>,
   {
     instance = {},
+    library = {},
     finishResult = {hasCommitted: false, error: null}
   }: {
     instance?: Record<string, unknown>
+    // Extra module exports of the mocked library.
+    library?: Record<string, unknown>
     finishResult?: {hasCommitted: boolean; error: string | null}
   } = {}
 ): Promise<ActionRun> => {
@@ -80,6 +83,7 @@ const runActionWithInputs = async (
       finishMerge
     }))
     jest.doMock('@smartimpact-it/json-merge-shopify', () => ({
+      ...library,
       GitMerger: jest.fn(
         (_config: unknown, options: Record<string, unknown>) => {
           constructed.push(options)
@@ -170,7 +174,14 @@ describe('merger options', () => {
       const variable = `INPUT_${input.replace(/-/g, '_').toUpperCase()}`
       expect(mergeStep.env[variable]).toBe(`\${{ inputs.${input} }}`)
     }
-    for (const output of ['startCommit', 'seedReport']) {
+    for (const output of [
+      'mainHead',
+      'restoredLocaleKeys',
+      'resolvedConflicts',
+      'baselineUpdated',
+      'seedReport',
+      'seedDecisionsTemplate'
+    ]) {
       expect(actionDefinition.outputs[output].value).toBe(
         `\${{ steps.merge-json.outputs.${output} }}`
       )
@@ -201,7 +212,7 @@ describe('publishing after the merge', () => {
         merger: run.merger
       })
     )
-    expect(run.outputs.startCommit).toBe('start-commit')
+    expect(run.outputs.mainHead).toBe('start-commit')
     expect(run.setFailed).not.toHaveBeenCalled()
   })
 
@@ -239,65 +250,187 @@ describe('publishing after the merge', () => {
   })
 })
 
-describe('seed mode', () => {
-  test('applies the decisions file and publishes like a merge', async () => {
-    const seed = jest.fn(async () => ({
-      applied: true,
-      report: 'templates/index.json: 2 differences',
-      mergedFiles: [
-        'templates/index.json',
-        '.github/live-mirror-baseline/index.json'
-      ]
-    }))
+describe('result outputs', () => {
+  test('uses the main commit the library reports', async () => {
     const run = await runActionWithInputs(
+      {},
       {
-        seed: 'true',
-        'seed-decisions-file': 'seed/decisions.json',
-        'create-commit': 'true'
-      },
-      {instance: {seed}}
+        instance: {
+          run: async () => ({
+            hasConflict: false,
+            hasErrors: false,
+            mergedFiles: [],
+            mainHead: 'library-head'
+          })
+        }
+      }
     )
 
-    expect(run.merger.run).not.toHaveBeenCalled()
-    expect(seed).toHaveBeenCalledTimes(1)
-    const {decisionsFile} = (seed.mock.calls[0] as unknown[])[0] as {
-      decisionsFile: string
-    }
-    expect(path.isAbsolute(decisionsFile)).toBe(true)
-    expect(decisionsFile.endsWith(path.join('seed', 'decisions.json'))).toBe(
-      true
-    )
-    expect(finishOptions(run).mergedFiles).toEqual([
-      'templates/index.json',
-      '.github/live-mirror-baseline/index.json'
-    ])
-    expect(run.outputs.seedReport).toBe('templates/index.json: 2 differences')
-    expect(run.setFailed).not.toHaveBeenCalled()
+    expect(finishOptions(run).startCommit).toBe('library-head')
+    expect(run.outputs.mainHead).toBe('library-head')
   })
 
-  test('only reports the differences without a decisions file', async () => {
-    const seed = jest.fn(async () => ({applied: false, report: 'differences'}))
+  test('outputs the kept keys, resolved conflicts and baseline paths', async () => {
+    const restoredLocaleKeys = {'locales/en.default.json': ['general.hello']}
+    const resolvedConflicts = {
+      'templates/index.json': [
+        {
+          path: 'sections.main.settings.title',
+          kind: 'conflict',
+          resolution: 'theirs',
+          ours: 'Main',
+          theirs: 'Live',
+          ancestor: 'Old'
+        }
+      ]
+    }
     const run = await runActionWithInputs(
-      {seed: 'true', 'create-commit': 'true'},
-      {instance: {seed}}
+      {},
+      {
+        instance: {
+          run: async () => ({
+            hasConflict: false,
+            hasErrors: false,
+            mergedFiles: ['templates/index.json', 'locales/en.default.json'],
+            restoredLocaleKeys,
+            resolvedConflicts,
+            baselineUpdated: ['templates/index.json', 'locales/en.default.json']
+          })
+        }
+      }
     )
 
-    expect(seed).toHaveBeenCalledWith({decisionsFile: null})
+    expect(JSON.parse(run.outputs.restoredLocaleKeys as string)).toEqual(
+      restoredLocaleKeys
+    )
+    expect(JSON.parse(run.outputs.resolvedConflicts as string)).toEqual(
+      resolvedConflicts
+    )
+    expect(run.outputs.baselineUpdated).toBe(
+      'templates/index.json,locales/en.default.json'
+    )
+  })
+
+  test('outputs empty values when the library reports none', async () => {
+    const run = await runActionWithInputs({})
+
+    expect(run.outputs.restoredLocaleKeys).toBe('{}')
+    expect(run.outputs.resolvedConflicts).toBe('{}')
+    expect(run.outputs.baselineUpdated).toBe('')
+  })
+})
+
+describe('seed mode', () => {
+  const seedLibrary = {
+    formatSeedPlan: jest.fn(() => 'templates/index.json: 2 differences'),
+    seedDecisionsTemplate: jest.fn(() => ({
+      differences: [{keyPath: 'sections.main', decision: null}]
+    }))
+  }
+
+  const writeDecisions = (content: string): string => {
+    const directory = realpathSync(
+      mkdtempSync(path.join(tmpdir(), 'action-seed-'))
+    )
+    const file = path.join(directory, 'decisions.json')
+    writeFileSync(file, content)
+    return file
+  }
+
+  test('plans the seed without a decisions file, and commits nothing', async () => {
+    const planSeed = jest.fn(async () => ({
+      mainHead: 'plan-head',
+      liveHead: 'live-head',
+      files: ['templates/index.json'],
+      differences: [{keyPath: 'sections.main'}]
+    }))
+    const run = await runActionWithInputs(
+      {seed: 'true', 'create-commit': 'true'},
+      {instance: {planSeed}, library: seedLibrary}
+    )
+
+    expect(planSeed).toHaveBeenCalledTimes(1)
+    expect(run.merger.run).not.toHaveBeenCalled()
     expect(run.finishMerge).not.toHaveBeenCalled()
-    expect(run.outputs.seedReport).toBe('differences')
+    expect(run.outputs.seedReport).toBe('templates/index.json: 2 differences')
+    expect(JSON.parse(run.outputs.seedDecisionsTemplate as string)).toEqual({
+      differences: [{keyPath: 'sections.main', decision: null}]
+    })
+    expect(run.outputs.mainHead).toBe('plan-head')
     expect(run.outputs.hasCommitted).toBe('false')
     expect(run.setFailed).not.toHaveBeenCalled()
   })
 
-  test('fails clearly when the bundled library cannot seed', async () => {
-    const run = await runActionWithInputs({seed: 'true'})
+  test('applies the decisions file and publishes like a merge', async () => {
+    const decisions = {
+      differences: [{keyPath: 'sections.main', decision: 'take'}]
+    }
+    const file = writeDecisions(JSON.stringify(decisions))
+    const applySeed = jest.fn(async () => ({
+      mainHead: 'seed-head',
+      mergedFiles: ['templates/index.json']
+    }))
+    try {
+      const run = await runActionWithInputs(
+        {
+          seed: 'true',
+          'seed-decisions-file': file,
+          'create-commit': 'true'
+        },
+        {instance: {applySeed}, library: seedLibrary}
+      )
 
-    expect(run.merger.run).not.toHaveBeenCalled()
-    expect(run.finishMerge).not.toHaveBeenCalled()
-    expect(run.setFailed).toHaveBeenCalledWith(
-      'Seed mode needs @smartimpact-it/json-merge-shopify 1.1.0 or newer, and the bundled version has no seed command.'
-    )
+      expect(run.merger.run).not.toHaveBeenCalled()
+      expect(applySeed).toHaveBeenCalledWith(decisions)
+      expect(finishOptions(run)).toEqual(
+        expect.objectContaining({
+          startCommit: 'seed-head',
+          mergedFiles: ['templates/index.json'],
+          createCommit: true
+        })
+      )
+      expect(run.setFailed).not.toHaveBeenCalled()
+    } finally {
+      rmSync(path.dirname(file), {recursive: true, force: true})
+    }
   })
+
+  test('fails before seeding when the decisions file is not JSON', async () => {
+    const file = writeDecisions('{"differences": [')
+    const applySeed = jest.fn(async () => ({}))
+    try {
+      const run = await runActionWithInputs(
+        {seed: 'true', 'seed-decisions-file': file},
+        {instance: {applySeed}, library: seedLibrary}
+      )
+
+      expect(applySeed).not.toHaveBeenCalled()
+      expect(run.finishMerge).not.toHaveBeenCalled()
+      expect(run.setFailed).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `The seed decisions file ${file} is not valid JSON`
+        )
+      )
+    } finally {
+      rmSync(path.dirname(file), {recursive: true, force: true})
+    }
+  })
+
+  test.each([
+    ['planning', {}],
+    ['applying', {'seed-decisions-file': 'seed/decisions.json'}]
+  ])(
+    'fails clearly when the bundled library cannot seed (%s)',
+    async (_mode, inputs) => {
+      const run = await runActionWithInputs({seed: 'true', ...inputs})
+
+      expect(run.merger.run).not.toHaveBeenCalled()
+      expect(run.finishMerge).not.toHaveBeenCalled()
+      expect(run.setFailed).toHaveBeenCalledWith(
+        'Seed mode needs @smartimpact-it/json-merge-shopify 1.1.0 or newer, and the bundled version has no seed command.'
+      )
+    }
+  )
 })
 
 const createLogger = (): jest.Mocked<PostMergeHookLogger> => ({

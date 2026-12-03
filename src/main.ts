@@ -1,4 +1,5 @@
 import * as core from '@actions/core'
+import * as jsonMergeShopify from '@smartimpact-it/json-merge-shopify'
 import {
   GitMerger,
   GitMergerOptions,
@@ -11,7 +12,7 @@ import * as path from 'path'
 import prettier from 'prettier'
 import {PostMergeHookOptions, resolvePostMergeHookOptions} from './post-merge'
 import {finishMerge, readBranchHead} from './publish'
-import {runSeed, SeedCapableMerger, SeedResult} from './seed'
+import {applySeed, planSeed, SeedCapableMerger, SeedLibrary} from './seed'
 
 const defaults: Record<string, string> = {
   'json-paths':
@@ -46,7 +47,19 @@ const defaults: Record<string, string> = {
 type ActionMergerOptions = GitMergerOptions & {
   allowLocaleDeletionsFromLive?: boolean
   requireBaseline?: boolean
-  liveDeployCommitPattern?: string
+  liveDeployCommitPattern?: string | null
+}
+
+// Result fields of newer library releases, for the same reason.
+type ActionMergerResult = GitMergerResult & {
+  // file -> dotted translation keys the locale safety net kept (1.0.43)
+  restoredLocaleKeys?: Record<string, string[]>
+  // main's commit when the merge started (1.1.0)
+  mainHead?: string
+  // file -> conflicts and edit/delete outcomes resolved by `preferred` (1.1.0)
+  resolvedConflicts?: Record<string, unknown[]>
+  // theme paths whose baseline entry advanced (1.1.0)
+  baselineUpdated?: string[]
 }
 
 const unique = (values: string[]): string[] => {
@@ -299,33 +312,40 @@ async function run(): Promise<void> {
     merger.checkJsonValidity = false
     merger.createCommit = false
 
-    // The main commit this run builds on. If main is not checked out yet,
-    // the merger creates it, and it is read after the merge instead.
-    let startCommit = readBranchHead(gitRoot, mainBranch)
+    // The main commit this run builds on. Library 1.1.0 reports it as
+    // mainHead; older releases do not, so read it here too. If main is not
+    // checked out yet, the merger creates it, and it is read afterwards.
+    const mainHeadBeforeRun = readBranchHead(gitRoot, mainBranch)
 
-    let result: GitMergerResult & Pick<SeedResult, 'applied' | 'report'>
-    if (seed === 'true') {
-      result = await runSeed(
+    let result: ActionMergerResult
+    let readyToPublish = true
+    if (seed === 'true' && !seedDecisionsFile) {
+      const planned = await planSeed(
         merger as unknown as SeedCapableMerger,
-        {
-          decisionsFile: seedDecisionsFile
-            ? path.resolve(gitRoot, seedDecisionsFile)
-            : null
-        },
+        jsonMergeShopify as unknown as SeedLibrary,
         core
       )
-      if (result.report) {
-        core.info(result.report)
-        core.setOutput('seedReport', result.report)
-      }
+      core.info(planned.report)
+      core.setOutput('seedReport', planned.report)
+      core.setOutput('seedDecisionsTemplate', planned.decisionsTemplate)
+      result = {mainHead: planned.plan.mainHead, mergedFiles: []}
+      readyToPublish = false
+    } else if (seed === 'true') {
+      result = await applySeed(
+        merger as unknown as SeedCapableMerger,
+        path.resolve(gitRoot, seedDecisionsFile),
+        core
+      )
     } else {
       core.info('Running the GitMerger...')
       result = await merger.run()
     }
-    const readyToPublish = seed !== 'true' || result.applied === true
 
-    startCommit = startCommit || readBranchHead(gitRoot, mainBranch)
-    core.setOutput('startCommit', startCommit || '')
+    const mainHead =
+      result.mainHead ||
+      mainHeadBeforeRun ||
+      readBranchHead(gitRoot, mainBranch)
+    core.setOutput('mainHead', mainHead || '')
 
     let hasCommitted = false
     let publishError: string | null = null
@@ -336,7 +356,7 @@ async function run(): Promise<void> {
         mainBranch,
         jsonPaths,
         mergedFiles: result.mergedFiles || [],
-        startCommit,
+        startCommit: mainHead,
         checkJsonValidity: jsonValidityEnabled,
         createCommit: createCommitInput !== 'false',
         hooks: postMergeHooks,
@@ -357,6 +377,15 @@ async function run(): Promise<void> {
     core.setOutput('hasCommitted', hasCommitted ? 'true' : 'false')
     core.setOutput('mergedFiles', result.mergedFiles || '')
     core.setOutput('log', mergerLog.join('\n'))
+    core.setOutput(
+      'restoredLocaleKeys',
+      JSON.stringify(result.restoredLocaleKeys || {})
+    )
+    core.setOutput(
+      'resolvedConflicts',
+      JSON.stringify(result.resolvedConflicts || {})
+    )
+    core.setOutput('baselineUpdated', (result.baselineUpdated || []).join(','))
 
     if (result.hasConflict) {
       core.error('Conflict merging JSON files...')
