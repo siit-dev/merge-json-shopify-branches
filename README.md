@@ -131,7 +131,7 @@ Automated commits include Shopify shop and editor information in the commit body
 
 ## Locale safety net
 
-A sync never deletes a translation key from `main`. After the merge, every key that `main` has in a `locales/*.json` file and that the merge result dropped is put back, at any depth. `live-mirror` can still add keys and change values, and `main` can still delete keys. Template, section and config files are not affected: deleting a section or block in the theme editor still reaches `main`. The merger logs the keys it put back.
+A sync never deletes a translation key from `main`. After the merge, every key that `main` has in a `locales/*.json` file and that the merge result dropped is put back, at any depth. `live-mirror` can still add keys and change values, and `main` can still delete keys. Template, section and config files are not affected: deleting a section or block in the theme editor still reaches `main`. The keys put back are listed in the log and in the commit body, under "Kept translation keys".
 
 Set `allow-locale-deletions-from-live` to `true` to let deletions from `live-mirror` through, as before. The option needs `@smartimpact-it/json-merge-shopify` 1.0.43 or newer, which this release bundles. It is a safety net, not the fix for the merge base: value changes and template edits that `main` has not deployed yet can still be reverted until the merge-base fix, planned for v2.1.0, is enabled.
 
