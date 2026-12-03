@@ -100,8 +100,8 @@ inputs:
     default: 'false'
   fail-on-invalid-json:
     required: false
-    description: 'Stop and commit nothing when Shopify Theme Check reports errors in the merged JSON. On v1 the default is false: errors are logged as warnings and the commit goes ahead.'
-    default: 'false'
+    description: 'Stop on new Shopify Theme Check JSON errors. Set false to warn about those errors. Malformed changed JSON always blocks when validation is on.'
+    default: 'true'
   seed-decisions-file:
     required: false
     description: 'Seed mode: reviewed decisions file (JSON), absolute (for example under RUNNER_TEMP) or relative to the repository root. A file inside the repository must be committed, because the seed refuses a dirty work tree. The seed applies it and writes the baseline; the action then validates and commits.'
