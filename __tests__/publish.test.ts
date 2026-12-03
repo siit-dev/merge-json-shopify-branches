@@ -83,9 +83,17 @@ const createFixture = (): Fixture => {
   git(repository, ['add', 'templates/index.json'])
 
   // Writes a hook script outside the repository and returns its command.
+  // The script moves into the fixture repository first, so that it never
+  // touches the checkout running the tests, whatever directory the hook
+  // runner starts it in.
   const hook = (body: string): string => {
     const script = path.join(root, `hook-${Math.random()}.cjs`)
-    writeFileSync(script, `const fs = require('fs');\n${body}\n`)
+    writeFileSync(
+      script,
+      `process.chdir(${JSON.stringify(
+        repository
+      )});\nconst fs = require('fs');\n${body}\n`
+    )
     return `node '${script}'`
   }
 
