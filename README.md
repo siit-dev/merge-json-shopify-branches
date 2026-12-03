@@ -143,12 +143,16 @@ Set `allow-locale-deletions-from-live` to `true` to let deletions from `live-mir
 
 ## Merge baseline
 
-The 3-way merge needs a base: the last version of each file that `main` accepted from the live theme. Library 1.1.0 keeps it in `.github/live-mirror-baseline/`, once the repository is [seeded](#seeding-the-baseline). Every sync that processes a live change to a path then records the live commit and content it accepted for that path, and commits the baseline together with the theme JSON, only when the whole merge succeeded. If only the baseline changed, the sync makes a commit with just the baseline. The `baselineUpdated` output lists the paths that advanced.
+The 3-way merge needs a base: the last version of each file that `main` accepted from the live theme. Library 1.1.0 keeps it in `.github/live-mirror-baseline/`, once the repository is [seeded](#seeding-the-baseline). Every sync that processes a live change to a path then records the live commit and content it accepted for that path, and commits the baseline together with the theme JSON, only when the whole merge succeeded. If only the baseline changed, the sync makes a commit with just the baseline. Expect one after each deploy: the deploy changes live, and the next sync records the deployed content. The `baselineUpdated` output lists the paths that advanced.
 
 A deploy commit on `live-mirror` replaces the stored base for a path only when all of these hold:
 - its message matches `live-deploy-commit-pattern` (default `^Sync from production`, tested against the full message, so `^` anchors at the subject);
 - it carries a `Main-Source-Commit: <sha>` trailer naming an ancestor of `main`, and a `Deployed-Paths:` trailer that covers the path;
 - its content for the path is byte for byte the content at that `main` commit.
+
+A commit that matches the pattern and changed a path after its baseline entry, but fails these checks, leaves that path without a base the library can trust. With `require-baseline: true` the run stops (`hasErrors`, a `BaselineError` message in `error`). Without it, that path falls back to the old base selection, and the log warns.
+
+So seed only repositories whose deploy workflow writes the `Main-Source-Commit:` and `Deployed-Paths:` trailers on its `live-mirror` commit. A repository that deploys straight to the store with the Shopify CLI (for example `production-cli.yml`) writes none. Keep it unseeded and non-strict.
 
 The baseline folder is not deployed and is not matched by `json-paths`. Add it to `.prettierignore`, and do not edit it by hand.
 
@@ -159,7 +163,7 @@ With `require-baseline: false` (the default), the baseline is used once `.github
 Seeding records, once, which differences between `main` and `live-mirror` are `main`'s own work and which are live changes that `main` should take. Run it in two steps with `seed: true`:
 
 1. Without `seed-decisions-file`, the action only plans: it lists the differences, path by path and key by key, in the log and in the `seedReport` output, and puts a decisions template in the `seedDecisionsTemplate` output, with every decision `null`. Nothing is committed.
-2. Set every `decision` in the template to `"keep"` (`main`'s version) or `"take"` (live's). Then run again with `seed-decisions-file` pointing at the file: an absolute path, for example under `$RUNNER_TEMP`, or a file committed in the repository. Like a merge, the seed refuses a working tree with uncommitted or untracked files, so an uncommitted decisions file inside the repository blocks it. It also refuses when a difference is still undecided, or when a decision no longer matches the current difference because `main` or live changed since the plan. A refusal fails the run, with `hasErrors` set and the reason in `error`. Otherwise the library applies the "take" decisions to `main`, writes the baseline from live's current content, and records the seed in `.github/live-mirror-baseline/seed.json`. The action then runs the post-merge hooks, validates, and commits everything in one commit, like a merge.
+2. Set every `decision` in the template to `"keep"` (`main`'s version) or `"take"` (live's). Then run again with `seed-decisions-file` pointing at the file: an absolute path, for example under `$RUNNER_TEMP`, or a file committed in the repository. Like a merge, the seed refuses a working tree with uncommitted or untracked files, so an uncommitted decisions file inside the repository blocks it. It also refuses when a difference is still undecided, when a decision no longer matches the current difference because `main` or live changed since the plan, or when the decisions would leave an `order` or `block_order` ID without its section or block. Planning itself fails when no file matches `json-paths`. A refusal fails the run, with `hasErrors` set and the reason in `error`. Otherwise the library applies the "take" decisions to `main`, writes the baseline from live's current content, and records the seed in `.github/live-mirror-baseline/seed.json`. The action then runs the post-merge hooks, validates, and commits everything in one commit, like a merge.
 
 The same seed is available locally: `npx json-merge-shopify seed --plan <file>`, `--decisions <file>` or `--interactive`.
 
