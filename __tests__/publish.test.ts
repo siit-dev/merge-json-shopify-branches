@@ -211,7 +211,9 @@ describe('finishMerge', () => {
     const fixture = createFixture()
     const merger = createMerger(fixture.repository, false)
 
-    const result = await finishMerge(options(fixture, merger))
+    const result = await finishMerge(
+      options(fixture, merger, {failOnInvalidJson: true})
+    )
 
     expect(result).toEqual({
       hasCommitted: false,
@@ -221,6 +223,23 @@ describe('finishMerge', () => {
     expect(git(fixture.repository, ['rev-parse', 'HEAD'])).toBe(
       fixture.startCommit
     )
+  })
+
+  test('without fail-on-invalid-json, commits and warns when the final tree is invalid', async () => {
+    const fixture = createFixture()
+    const merger = createMerger(fixture.repository, false)
+    const logger = createLogger()
+
+    const result = await finishMerge(
+      options(fixture, merger, {failOnInvalidJson: false, logger})
+    )
+
+    expect(result).toEqual({hasCommitted: true, error: null})
+    expect(merger.validateJson).toHaveBeenCalledTimes(1)
+    expect(merger.commit).toHaveBeenCalledTimes(1)
+    expect(logger.warning.mock.calls).toContainEqual([
+      'Shopify Theme Check reported the errors above. Committing anyway, because fail-on-invalid-json is false.'
+    ])
   })
 
   test('a failing hook publishes nothing', async () => {

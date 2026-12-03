@@ -155,7 +155,8 @@ const defaults = {
     'require-baseline': 'false',
     'live-deploy-commit-pattern': '',
     seed: 'false',
-    'seed-decisions-file': ''
+    'seed-decisions-file': '',
+    'fail-on-invalid-json': 'false'
 };
 const unique = (values) => {
     return values.filter((value, index) => value && values.indexOf(value) === index);
@@ -263,6 +264,7 @@ function run() {
             const liveDeployCommitPattern = getInput('live-deploy-commit-pattern');
             const seed = getInput('seed');
             const seedDecisionsFile = getInput('seed-decisions-file');
+            const failOnInvalidJson = getInput('fail-on-invalid-json');
             const postMergeHooks = getPostMergeHookOptions();
             // Get the project path from current working directory
             const gitRoot = process.env.GITHUB_WORKSPACE || process.cwd();
@@ -335,6 +337,7 @@ function run() {
             core.info(`liveDeployCommitPattern: ${liveDeployCommitPattern}`);
             core.info(`seed: ${seed}`);
             core.info(`seedDecisionsFile: ${seedDecisionsFile}`);
+            core.info(`failOnInvalidJson: ${failOnInvalidJson}`);
             core.info(`postMergeNodeScript: ${postMergeHooks.postMergeNodeScript}`);
             core.info(`postMergeScript: ${postMergeHooks.postMergeScript}`);
             core.info(`postMergeScriptCommandContinueOnError: ${postMergeHooks.continueOnError}`);
@@ -406,6 +409,7 @@ function run() {
                     mergedFiles: result.mergedFiles || [],
                     startCommit: mainHead,
                     checkJsonValidity: jsonValidityEnabled,
+                    failOnInvalidJson: failOnInvalidJson === 'true',
                     createCommit: createCommitInput !== 'false',
                     hooks: postMergeHooks,
                     merger,
@@ -721,7 +725,7 @@ exports.assertMainUnchanged = assertMainUnchanged;
  * from. A hook failure throws (unless the hooks continue on error); a
  * validation failure or a moved head returns an error and commits nothing.
  */
-const finishMerge = (_a) => __awaiter(void 0, [_a], void 0, function* ({ gitRoot, mainBranch, jsonPaths, mergedFiles, startCommit, checkJsonValidity, createCommit, hooks, merger, logger, remote, executor = child_process_1.execFileSync, hookExecutor }) {
+const finishMerge = (_a) => __awaiter(void 0, [_a], void 0, function* ({ gitRoot, mainBranch, jsonPaths, mergedFiles, startCommit, checkJsonValidity, failOnInvalidJson = true, createCommit, hooks, merger, logger, remote, executor = child_process_1.execFileSync, hookExecutor }) {
     (0, post_merge_1.runPostMergeHooks)(hooks, { gitRoot, mergedFiles, hasConflict: false, hasErrors: false }, logger, hookExecutor);
     const validateFinalTree = () => __awaiter(void 0, void 0, void 0, function* () {
         if (!checkJsonValidity)
@@ -729,7 +733,10 @@ const finishMerge = (_a) => __awaiter(void 0, [_a], void 0, function* ({ gitRoot
         const files = (0, exports.listJsonFilesToValidate)(gitRoot, jsonPaths, executor);
         logger.info(`Validating ${files.length} JSON files in the final tree, after the post-merge hooks...`);
         if (!(yield merger.validateJson(files))) {
-            throw new PublishBlockedError('There are errors in the JSON files. Please fix them first.');
+            if (failOnInvalidJson) {
+                throw new PublishBlockedError('There are errors in the JSON files. Please fix them first.');
+            }
+            logger.warning('Shopify Theme Check reported the errors above. Committing anyway, because fail-on-invalid-json is false.');
         }
     });
     try {

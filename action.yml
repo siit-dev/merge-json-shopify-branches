@@ -98,6 +98,10 @@ inputs:
     required: false
     description: 'Run the baseline seed instead of a merge. Without seed-decisions-file it only reports the differences between main and live-mirror and a decisions template.'
     default: 'false'
+  fail-on-invalid-json:
+    required: false
+    description: 'Stop and commit nothing when Shopify Theme Check reports errors in the merged JSON. On v1 the default is false: errors are logged as warnings and the commit goes ahead.'
+    default: 'false'
   seed-decisions-file:
     required: false
     description: 'Seed mode: reviewed decisions file (JSON), absolute (for example under RUNNER_TEMP) or relative to the repository root. A file inside the repository must be committed, because the seed refuses a dirty work tree. The seed applies it and writes the baseline; the action then validates and commits.'
@@ -288,6 +292,7 @@ runs:
         INPUT_LIVE_DEPLOY_COMMIT_PATTERN: ${{ inputs.live-deploy-commit-pattern }}
         INPUT_SEED: ${{ inputs.seed }}
         INPUT_SEED_DECISIONS_FILE: ${{ inputs.seed-decisions-file }}
+        INPUT_FAIL_ON_INVALID_JSON: ${{ inputs.fail-on-invalid-json }}
       run: |
         pwd
         node dist/index.js
