@@ -30,17 +30,35 @@ const actionDefinition = yaml.load(
   readFileSync(path.join(__dirname, '../action.yml'), 'utf8')
 ) as any
 
-// Loads src/main.ts with the library and @actions/core mocked, runs it
-// once with the given action inputs and returns the options GitMerger was
-// constructed with.
-const runActionWithInputs = async (
-  inputs: Record<string, string>
-): Promise<{
+interface ActionRun {
   mergerOptions: Record<string, unknown>
+  merger: Record<string, any>
+  // The merger's own validation and commit settings when run() was called.
+  stateAtRun: Record<string, unknown> | null
+  finishMerge: jest.Mock
   setFailed: jest.Mock
-}> => {
+  outputs: Record<string, unknown>
+}
+
+// Loads src/main.ts with the library, @actions/core and the publishing
+// step mocked, runs it once with the given action inputs, and reports what
+// GitMerger and finishMerge received.
+const runActionWithInputs = async (
+  inputs: Record<string, string>,
+  {
+    instance = {},
+    finishResult = {hasCommitted: false, error: null}
+  }: {
+    instance?: Record<string, unknown>
+    finishResult?: {hasCommitted: boolean; error: string | null}
+  } = {}
+): Promise<ActionRun> => {
   const constructed: Record<string, unknown>[] = []
+  const instances: Record<string, any>[] = []
+  let stateAtRun: Record<string, unknown> | null = null
   const setFailed = jest.fn()
+  const outputs: Record<string, unknown> = {}
+  const finishMerge = jest.fn(async () => finishResult)
   const allInputs: Record<string, string> = {
     'create-commit': 'false',
     ...inputs
@@ -52,21 +70,39 @@ const runActionWithInputs = async (
       info: jest.fn(),
       warning: jest.fn(),
       error: jest.fn(),
-      setOutput: jest.fn(),
+      setOutput: jest.fn((name: string, value: unknown) => {
+        outputs[name] = value
+      }),
       setFailed
+    }))
+    jest.doMock('../src/publish', () => ({
+      readBranchHead: jest.fn(() => 'start-commit'),
+      finishMerge
     }))
     jest.doMock('@smartimpact-it/json-merge-shopify', () => ({
       GitMerger: jest.fn(
         (_config: unknown, options: Record<string, unknown>) => {
           constructed.push(options)
-          return {
-            run: async () => ({
-              hasConflict: false,
-              hasErrors: false,
-              mergedFiles: []
+          const merger: Record<string, any> = {
+            checkJsonValidity: options.checkJsonValidity,
+            createCommit: options.createCommit,
+            run: jest.fn(async () => {
+              stateAtRun = {
+                checkJsonValidity: merger.checkJsonValidity,
+                createCommit: merger.createCommit
+              }
+              return {
+                hasConflict: false,
+                hasErrors: false,
+                mergedFiles: ['templates/index.json']
+              }
             }),
-            commit: async () => false
+            commit: async () => false,
+            validateJson: async () => true,
+            ...instance
           }
+          instances.push(merger)
+          return merger
         }
       )
     }))
@@ -75,14 +111,26 @@ const runActionWithInputs = async (
   await new Promise(resolve => setImmediate(resolve))
 
   expect(constructed).toHaveLength(1)
-  return {mergerOptions: constructed[0], setFailed}
+  return {
+    mergerOptions: constructed[0],
+    merger: instances[0],
+    stateAtRun,
+    finishMerge,
+    setFailed,
+    outputs
+  }
 }
 
+const finishOptions = (run: ActionRun): Record<string, unknown> =>
+  (run.finishMerge.mock.calls[0] as unknown[])[0] as Record<string, unknown>
+
 describe('merger options', () => {
-  test('keeps locale deletions from live disabled by default', async () => {
+  test('uses the non-strict defaults', async () => {
     const {mergerOptions, setFailed} = await runActionWithInputs({})
 
     expect(mergerOptions.allowLocaleDeletionsFromLive).toBe(false)
+    expect(mergerOptions.requireBaseline).toBe(false)
+    expect(mergerOptions).not.toHaveProperty('liveDeployCommitPattern')
     expect(setFailed).not.toHaveBeenCalled()
   })
 
@@ -95,15 +143,159 @@ describe('merger options', () => {
     expect(setFailed).not.toHaveBeenCalled()
   })
 
-  test('maps allow-locale-deletions-from-live into the merge step', () => {
-    expect(
-      actionDefinition.inputs['allow-locale-deletions-from-live'].default
-    ).toBe('false')
+  test('passes require-baseline and live-deploy-commit-pattern to GitMerger', async () => {
+    const {mergerOptions, setFailed} = await runActionWithInputs({
+      'require-baseline': 'true',
+      'live-deploy-commit-pattern': '^Sync from production'
+    })
+
+    expect(mergerOptions.requireBaseline).toBe(true)
+    expect(mergerOptions.liveDeployCommitPattern).toBe('^Sync from production')
+    expect(setFailed).not.toHaveBeenCalled()
+  })
+
+  test('maps the new inputs and outputs in action.yml', () => {
     const mergeStep = actionDefinition.runs.steps.find(
       (step: any) => step.id === 'merge-json'
     )
-    expect(mergeStep.env.INPUT_ALLOW_LOCALE_DELETIONS_FROM_LIVE).toBe(
-      '${{ inputs.allow-locale-deletions-from-live }}'
+    const inputs: Record<string, string | undefined> = {
+      'allow-locale-deletions-from-live': 'false',
+      'require-baseline': 'false',
+      'live-deploy-commit-pattern': undefined,
+      seed: 'false',
+      'seed-decisions-file': undefined
+    }
+    for (const [input, defaultValue] of Object.entries(inputs)) {
+      expect(actionDefinition.inputs[input].default).toBe(defaultValue)
+      const variable = `INPUT_${input.replace(/-/g, '_').toUpperCase()}`
+      expect(mergeStep.env[variable]).toBe(`\${{ inputs.${input} }}`)
+    }
+    for (const output of ['startCommit', 'seedReport']) {
+      expect(actionDefinition.outputs[output].value).toBe(
+        `\${{ steps.merge-json.outputs.${output} }}`
+      )
+    }
+  })
+})
+
+describe('publishing after the merge', () => {
+  test('turns off the merger’s own validation and commit, and validates the final tree instead', async () => {
+    // As if a config file had turned validation and commits on.
+    const run = await runActionWithInputs(
+      {'create-commit': 'true', 'check-json-validity': 'false'},
+      {instance: {checkJsonValidity: true, createCommit: true}}
+    )
+
+    expect(run.stateAtRun).toEqual({
+      checkJsonValidity: false,
+      createCommit: false
+    })
+    expect(run.finishMerge).toHaveBeenCalledTimes(1)
+    expect(finishOptions(run)).toEqual(
+      expect.objectContaining({
+        mainBranch: 'main',
+        mergedFiles: ['templates/index.json'],
+        startCommit: 'start-commit',
+        checkJsonValidity: true,
+        createCommit: true,
+        merger: run.merger
+      })
+    )
+    expect(run.outputs.startCommit).toBe('start-commit')
+    expect(run.setFailed).not.toHaveBeenCalled()
+  })
+
+  test('skips final validation when check-json-validity is false', async () => {
+    const run = await runActionWithInputs({'check-json-validity': 'false'})
+
+    expect(finishOptions(run).checkJsonValidity).toBe(false)
+    expect(finishOptions(run).createCommit).toBe(false)
+  })
+
+  test('fails the run when validation or the head guard blocks the commit', async () => {
+    const run = await runActionWithInputs(
+      {'create-commit': 'true'},
+      {finishResult: {hasCommitted: false, error: 'main moved'}}
+    )
+
+    expect(run.setFailed).toHaveBeenCalledWith('main moved')
+    expect(run.outputs).toEqual(
+      expect.objectContaining({
+        hasCommitted: 'false',
+        hasErrors: 'true',
+        error: 'main moved'
+      })
+    )
+  })
+
+  test('publishes nothing after a conflict', async () => {
+    const run = await runActionWithInputs(
+      {'create-commit': 'true'},
+      {instance: {run: async () => ({hasConflict: true})}}
+    )
+
+    expect(run.finishMerge).not.toHaveBeenCalled()
+    expect(run.setFailed).toHaveBeenCalledWith('Conflict merging JSON files')
+  })
+})
+
+describe('seed mode', () => {
+  test('applies the decisions file and publishes like a merge', async () => {
+    const seed = jest.fn(async () => ({
+      applied: true,
+      report: 'templates/index.json: 2 differences',
+      mergedFiles: [
+        'templates/index.json',
+        '.github/live-mirror-baseline/index.json'
+      ]
+    }))
+    const run = await runActionWithInputs(
+      {
+        seed: 'true',
+        'seed-decisions-file': 'seed/decisions.json',
+        'create-commit': 'true'
+      },
+      {instance: {seed}}
+    )
+
+    expect(run.merger.run).not.toHaveBeenCalled()
+    expect(seed).toHaveBeenCalledTimes(1)
+    const {decisionsFile} = (seed.mock.calls[0] as unknown[])[0] as {
+      decisionsFile: string
+    }
+    expect(path.isAbsolute(decisionsFile)).toBe(true)
+    expect(decisionsFile.endsWith(path.join('seed', 'decisions.json'))).toBe(
+      true
+    )
+    expect(finishOptions(run).mergedFiles).toEqual([
+      'templates/index.json',
+      '.github/live-mirror-baseline/index.json'
+    ])
+    expect(run.outputs.seedReport).toBe('templates/index.json: 2 differences')
+    expect(run.setFailed).not.toHaveBeenCalled()
+  })
+
+  test('only reports the differences without a decisions file', async () => {
+    const seed = jest.fn(async () => ({applied: false, report: 'differences'}))
+    const run = await runActionWithInputs(
+      {seed: 'true', 'create-commit': 'true'},
+      {instance: {seed}}
+    )
+
+    expect(seed).toHaveBeenCalledWith({decisionsFile: null})
+    expect(run.finishMerge).not.toHaveBeenCalled()
+    expect(run.outputs.seedReport).toBe('differences')
+    expect(run.outputs.hasCommitted).toBe('false')
+    expect(run.setFailed).not.toHaveBeenCalled()
+  })
+
+  test('fails clearly when the bundled library cannot seed', async () => {
+    const run = await runActionWithInputs({seed: 'true'})
+
+    expect(run.merger.run).not.toHaveBeenCalled()
+    expect(run.finishMerge).not.toHaveBeenCalled()
+    expect(run.setFailed).toHaveBeenCalledWith(
+      'Seed mode needs @smartimpact-it/json-merge-shopify 1.1.0 or newer, and the bundled version has no seed command.'
     )
   })
 })
@@ -479,5 +671,64 @@ describe('post-merge staging and commit', () => {
     expect(logger.info.mock.calls).toContainEqual([
       'No staged changes to commit after post-merge hooks.'
     ])
+  })
+
+  test('runs beforeCommit on the staged tree, then commits', async () => {
+    const order: string[] = []
+    const executor = createGitExecutor(true, 'M  templates/index.json\n')
+    const commit = jest.fn(async () => {
+      order.push('commit')
+      return true
+    })
+
+    const hasCommitted = await stageAndCommitPostMergeChanges({
+      gitRoot,
+      commit,
+      logger: createLogger(),
+      executor,
+      beforeCommit: async () => {
+        // Staging has happened by now.
+        expect(executor).toHaveBeenCalledWith(
+          'git',
+          ['-C', gitRoot, 'add', '-A'],
+          expect.anything()
+        )
+        order.push('beforeCommit')
+      }
+    })
+
+    expect(hasCommitted).toBe(true)
+    expect(order).toEqual(['beforeCommit', 'commit'])
+  })
+
+  test('does not commit when beforeCommit throws', async () => {
+    const commit = jest.fn(async () => true)
+
+    await expect(
+      stageAndCommitPostMergeChanges({
+        gitRoot,
+        commit,
+        logger: createLogger(),
+        executor: createGitExecutor(true, 'M  templates/index.json\n'),
+        beforeCommit: async () => {
+          throw new Error('invalid JSON')
+        }
+      })
+    ).rejects.toThrow('invalid JSON')
+    expect(commit).not.toHaveBeenCalled()
+  })
+
+  test('skips beforeCommit when nothing is staged', async () => {
+    const beforeCommit = jest.fn(async () => undefined)
+
+    await stageAndCommitPostMergeChanges({
+      gitRoot,
+      commit: jest.fn(async () => true),
+      logger: createLogger(),
+      executor: createGitExecutor(false),
+      beforeCommit
+    })
+
+    expect(beforeCommit).not.toHaveBeenCalled()
   })
 })
