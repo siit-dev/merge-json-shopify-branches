@@ -417,4 +417,33 @@ describe('head guard', () => {
       ]).sort()
     ).toEqual(['templates/index.json'])
   })
+
+  test('leaves schema files out, tracked or changed', () => {
+    const fixture = createFixture()
+    writeFile(path.join(fixture.repository, 'locales/fr.schema.json'), '{}\n')
+    writeFile(
+      path.join(fixture.repository, 'config/settings_schema.json'),
+      '[]\n'
+    )
+    git(fixture.repository, ['add', '-A'])
+    git(fixture.repository, ['commit', '-q', '-m', 'Schema files'])
+    // Changed afterwards, as a hook might.
+    writeFile(
+      path.join(fixture.repository, 'locales/fr.schema.json'),
+      '{"changed": true}\n'
+    )
+    writeFile(path.join(fixture.repository, 'locales/de.schema.json'), '{}\n')
+
+    expect(
+      listJsonFilesToValidate(fixture.repository, [
+        'templates/**/*.json',
+        'locales/*.json',
+        'config/*.json'
+      ]).sort()
+    ).toEqual([
+      'config/settings_data.json',
+      'locales/en.default.json',
+      'templates/index.json'
+    ])
+  })
 })
