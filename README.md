@@ -110,8 +110,15 @@ jobs:
 | `postMergeCommand`               | Alias for `post-merge-script` | Leave blank to skip                                                                                                                                          |
 | `post-merge-script-command-continue-on-error` | Continue when the post-merge script or command fails | `false`                                                                                                                           |
 | `postMergeScriptCommandContinueOnError` | Alias for `post-merge-script-command-continue-on-error` | `false`                                                                                                                       |
+| `allow-locale-deletions-from-live` | Let `live-mirror` delete translation keys from `locales/*.json` (see [Locale safety net](#locale-safety-net)) | `false` |
 
 Automated commits include Shopify shop and editor information in the commit body when the `live-mirror` commits provide it. The title remains the configured `commit-message`. A `Shopify-Source-Commit` footer prevents older editors from being included again; on the first run, the action uses the last `[AUTOMATED]` commit time as a best-effort boundary.
+
+## Locale safety net
+
+A sync never deletes a translation key from `main`. After the merge, every key that `main` has in a `locales/*.json` file and that the merge result dropped is put back, at any depth. `live-mirror` can still add keys and change values, and `main` can still delete keys. Template, section and config files are not affected: deleting a section or block in the theme editor still reaches `main`. The keys put back are listed in the log, in the commit body under "Kept translation keys", and in the `restoredLocaleKeys` output (a JSON object: file → keys).
+
+Set `allow-locale-deletions-from-live` to `true` to let deletions from `live-mirror` through, as before. The option needs `@smartimpact-it/json-merge-shopify` 1.0.43 or newer, which this release bundles. It is a safety net, not the fix for the merge base: value changes and template edits that `main` has not deployed yet can still be reverted until the merge-base fix is enabled.
 
 ## Post-merge hooks
 

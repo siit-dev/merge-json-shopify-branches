@@ -1,6 +1,6 @@
 {
   "name": "merge-json-shopify-branches",
-  "version": "1.0.28",
+  "version": "1.0.29",
   "private": true,
   "description": "GitHub action to merge json files from shopify theme branches",
   "main": "lib/main.js",
@@ -31,9 +31,9 @@
   "dependencies": {
     "@actions/core": "^1.10.1",
     "@shopify/cli": "^3.56.0",
-    "@shopify/theme": "^3.56.0",
     "@shopify/cli-kit": "^3.56.0",
-    "@smartimpact-it/json-merge-shopify": "1.0.41"
+    "@shopify/theme": "^3.56.0",
+    "@smartimpact-it/json-merge-shopify": "1.0.43"
   },
   "devDependencies": {
     "@types/node": "^20.3.1",

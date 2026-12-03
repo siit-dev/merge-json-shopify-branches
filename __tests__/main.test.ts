@@ -1,4 +1,5 @@
 import * as path from 'path'
+import {readFileSync} from 'fs'
 import {describe, expect, jest, test} from '@jest/globals'
 import {ExecFileSyncOptions} from 'child_process'
 import {
@@ -13,7 +14,127 @@ import {
   runPostMergeHooks
 } from '../src/post-merge'
 
+const yaml = require('js-yaml')
+
 const gitRoot = '/tmp/merge-json-shopify-branches'
+
+const actionDefinition = yaml.load(
+  readFileSync(path.join(__dirname, '../action.yml'), 'utf8')
+) as any
+
+// Loads src/main.ts with the library and @actions/core mocked, runs it
+// once with the given action inputs and returns the options GitMerger was
+// constructed with.
+const runActionWithInputs = async (
+  inputs: Record<string, string>,
+  runResult: Record<string, unknown> = {
+    hasConflict: false,
+    hasErrors: false,
+    mergedFiles: []
+  }
+): Promise<{
+  mergerOptions: Record<string, unknown>
+  setFailed: jest.Mock
+  outputs: Record<string, unknown>
+}> => {
+  const constructed: Record<string, unknown>[] = []
+  const setFailed = jest.fn()
+  const outputs: Record<string, unknown> = {}
+  const allInputs: Record<string, string> = {
+    'create-commit': 'false',
+    ...inputs
+  }
+
+  jest.isolateModules(() => {
+    jest.doMock('@actions/core', () => ({
+      getInput: jest.fn((name: string) => allInputs[name] || ''),
+      info: jest.fn(),
+      warning: jest.fn(),
+      error: jest.fn(),
+      setOutput: jest.fn((name: string, value: unknown) => {
+        outputs[name] = value
+      }),
+      setFailed
+    }))
+    jest.doMock('@smartimpact-it/json-merge-shopify', () => ({
+      GitMerger: jest.fn(
+        (_config: unknown, options: Record<string, unknown>) => {
+          constructed.push(options)
+          return {
+            run: async () => runResult,
+            commit: async () => false
+          }
+        }
+      )
+    }))
+    require('../src/main')
+  })
+  await new Promise(resolve => setImmediate(resolve))
+
+  expect(constructed).toHaveLength(1)
+  return {mergerOptions: constructed[0], setFailed, outputs}
+}
+
+describe('merger options', () => {
+  test('keeps locale deletions from live disabled by default', async () => {
+    const {mergerOptions, setFailed} = await runActionWithInputs({})
+
+    expect(mergerOptions.allowLocaleDeletionsFromLive).toBe(false)
+    expect(setFailed).not.toHaveBeenCalled()
+  })
+
+  test('passes allow-locale-deletions-from-live to GitMerger', async () => {
+    const {mergerOptions, setFailed} = await runActionWithInputs({
+      'allow-locale-deletions-from-live': 'true'
+    })
+
+    expect(mergerOptions.allowLocaleDeletionsFromLive).toBe(true)
+    expect(setFailed).not.toHaveBeenCalled()
+  })
+
+  test('outputs the translation keys the safety net kept', async () => {
+    const restoredLocaleKeys = {
+      'locales/en.default.json': [
+        'products.facets.active_filters_count_wrapped'
+      ]
+    }
+    const {outputs, setFailed} = await runActionWithInputs(
+      {},
+      {
+        hasConflict: false,
+        hasErrors: false,
+        mergedFiles: ['locales/en.default.json'],
+        restoredLocaleKeys
+      }
+    )
+
+    expect(JSON.parse(outputs.restoredLocaleKeys as string)).toEqual(
+      restoredLocaleKeys
+    )
+    expect(setFailed).not.toHaveBeenCalled()
+  })
+
+  test('outputs an empty object when no key was kept', async () => {
+    const {outputs} = await runActionWithInputs({})
+
+    expect(outputs.restoredLocaleKeys).toBe('{}')
+  })
+
+  test('maps allow-locale-deletions-from-live into the merge step', () => {
+    expect(
+      actionDefinition.inputs['allow-locale-deletions-from-live'].default
+    ).toBe('false')
+    const mergeStep = actionDefinition.runs.steps.find(
+      (step: any) => step.id === 'merge-json'
+    )
+    expect(mergeStep.env.INPUT_ALLOW_LOCALE_DELETIONS_FROM_LIVE).toBe(
+      '${{ inputs.allow-locale-deletions-from-live }}'
+    )
+    expect(actionDefinition.outputs.restoredLocaleKeys.value).toBe(
+      '${{ steps.merge-json.outputs.restoredLocaleKeys }}'
+    )
+  })
+})
 
 const createLogger = (): jest.Mocked<PostMergeHookLogger> => ({
   info: jest.fn(),
