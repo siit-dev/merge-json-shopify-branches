@@ -33,7 +33,7 @@
     "@shopify/cli": "^3.56.0",
     "@shopify/cli-kit": "^3.56.0",
     "@shopify/theme": "^3.56.0",
-    "@smartimpact-it/json-merge-shopify": "github:siit-dev/json-merge-shopify#26a689782ddafb53d586aba64b80e239a834d591",
+    "@smartimpact-it/json-merge-shopify": "1.1.1",
     "jsonc-parser": "3.3.1"
   },
   "devDependencies": {
