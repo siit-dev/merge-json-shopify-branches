@@ -1,20 +1,21 @@
-// Adapter for the library's baseline seed command (json-merge-shopify 1.1.0).
-// The seed compares main with live-mirror path by path. Without a decisions
-// file it only reports the differences. With a reviewed decisions file it
-// applies the "take from live" decisions to main and writes the baseline;
-// the action then runs the post-merge hooks, validates and commits as it
-// does after a merge.
+import * as fs from 'fs'
 
-export interface SeedOptions {
-  // Absolute path of the reviewed decisions file, or null to only report.
-  decisionsFile: string | null
+// Adapter for the baseline seed of @smartimpact-it/json-merge-shopify 1.1.0.
+// Without a decisions file, the action plans the seed: it reports the
+// differences between main and live-mirror and a decisions template, and
+// commits nothing. With a reviewed decisions file, the library applies it
+// and stages the result; the action then runs the post-merge hooks,
+// validates and commits, as it does after a merge.
+
+export interface SeedPlan {
+  mainHead?: string
+  liveHead?: string
+  files?: string[]
+  differences?: unknown[]
 }
 
 export interface SeedResult {
-  // Whether decisions were applied, so there is something to commit.
-  applied?: boolean
-  // Human-readable list of the differences between main and live-mirror.
-  report?: string
+  mainHead?: string
   mergedFiles?: string[]
   hasConflict?: boolean
   hasErrors?: boolean
@@ -22,29 +23,103 @@ export interface SeedResult {
   error?: any
 }
 
+// GitMerger methods added in 1.1.0.
 export interface SeedCapableMerger {
-  seed?: (options: SeedOptions) => Promise<SeedResult>
+  planSeed?: () => Promise<SeedPlan>
+  applySeed?: (decisions: unknown) => Promise<SeedResult>
+}
+
+// Module exports added in 1.1.0.
+export interface SeedLibrary {
+  formatSeedPlan?: (plan: SeedPlan) => string
+  seedDecisionsTemplate?: (plan: SeedPlan) => unknown
 }
 
 export interface SeedLogger {
   info(message: string): void
 }
 
-export const runSeed = async (
+export interface SeedPlanReport {
+  plan: SeedPlan
+  // The human-readable differences, path by path and key by key.
+  report: string
+  // JSON for the decisions file, with every decision still null.
+  decisionsTemplate: string
+}
+
+const unsupported = (): Error =>
+  new Error(
+    'Seed mode needs @smartimpact-it/json-merge-shopify 1.1.0 or newer, and the bundled version has no seed command.'
+  )
+
+const getErrorMessage = (error: unknown): string => {
+  if (error instanceof Error) return error.message
+  return String(error)
+}
+
+export const planSeed = async (
   merger: SeedCapableMerger,
-  options: SeedOptions,
+  library: SeedLibrary,
   logger: SeedLogger
-): Promise<SeedResult> => {
-  if (typeof merger.seed !== 'function') {
-    throw new Error(
-      'Seed mode needs @smartimpact-it/json-merge-shopify 1.1.0 or newer, and the bundled version has no seed command.'
-    )
+): Promise<SeedPlanReport> => {
+  if (
+    typeof merger.planSeed !== 'function' ||
+    typeof library.formatSeedPlan !== 'function' ||
+    typeof library.seedDecisionsTemplate !== 'function'
+  ) {
+    throw unsupported()
   }
 
   logger.info(
-    options.decisionsFile
-      ? `Seeding the merge baseline with the decisions in ${options.decisionsFile}...`
-      : 'Listing the differences between main and live-mirror. No decisions file was given, so nothing is applied or committed.'
+    'Listing the differences between main and live-mirror. No decisions file was given, so nothing is applied or committed.'
   )
-  return merger.seed(options)
+  const plan = await merger.planSeed()
+  const template = library.seedDecisionsTemplate(plan)
+  return {
+    plan,
+    report: library.formatSeedPlan(plan),
+    decisionsTemplate:
+      typeof template === 'string'
+        ? template
+        : JSON.stringify(template, null, 2)
+  }
+}
+
+export const readSeedDecisions = (file: string): unknown => {
+  let text: string
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch (error) {
+    throw new Error(
+      `Could not read the seed decisions file ${file}: ${getErrorMessage(
+        error
+      )}`
+    )
+  }
+
+  try {
+    return JSON.parse(text)
+  } catch (error) {
+    throw new Error(
+      `The seed decisions file ${file} is not valid JSON: ${getErrorMessage(
+        error
+      )}`
+    )
+  }
+}
+
+export const applySeed = async (
+  merger: SeedCapableMerger,
+  decisionsFile: string,
+  logger: SeedLogger
+): Promise<SeedResult> => {
+  if (typeof merger.applySeed !== 'function') {
+    throw unsupported()
+  }
+
+  const decisions = readSeedDecisions(decisionsFile)
+  logger.info(
+    `Seeding the merge baseline with the decisions in ${decisionsFile}...`
+  )
+  return merger.applySeed(decisions)
 }

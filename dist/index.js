@@ -123,6 +123,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 const core = __importStar(__nccwpck_require__(2186));
+const jsonMergeShopify = __importStar(__nccwpck_require__(8546));
 const json_merge_shopify_1 = __nccwpck_require__(8546);
 const child_process_1 = __nccwpck_require__(2081);
 const fs = __importStar(__nccwpck_require__(7147));
@@ -352,28 +353,31 @@ function run() {
             const jsonValidityEnabled = merger.checkJsonValidity;
             merger.checkJsonValidity = false;
             merger.createCommit = false;
-            // The main commit this run builds on. If main is not checked out yet,
-            // the merger creates it, and it is read after the merge instead.
-            let startCommit = (0, publish_1.readBranchHead)(gitRoot, mainBranch);
+            // The main commit this run builds on. Library 1.1.0 reports it as
+            // mainHead; older releases do not, so read it here too. If main is not
+            // checked out yet, the merger creates it, and it is read afterwards.
+            const mainHeadBeforeRun = (0, publish_1.readBranchHead)(gitRoot, mainBranch);
             let result;
-            if (seed === 'true') {
-                result = yield (0, seed_1.runSeed)(merger, {
-                    decisionsFile: seedDecisionsFile
-                        ? path.resolve(gitRoot, seedDecisionsFile)
-                        : null
-                }, core);
-                if (result.report) {
-                    core.info(result.report);
-                    core.setOutput('seedReport', result.report);
-                }
+            let readyToPublish = true;
+            if (seed === 'true' && !seedDecisionsFile) {
+                const planned = yield (0, seed_1.planSeed)(merger, jsonMergeShopify, core);
+                core.info(planned.report);
+                core.setOutput('seedReport', planned.report);
+                core.setOutput('seedDecisionsTemplate', planned.decisionsTemplate);
+                result = { mainHead: planned.plan.mainHead, mergedFiles: [] };
+                readyToPublish = false;
+            }
+            else if (seed === 'true') {
+                result = yield (0, seed_1.applySeed)(merger, path.resolve(gitRoot, seedDecisionsFile), core);
             }
             else {
                 core.info('Running the GitMerger...');
                 result = yield merger.run();
             }
-            const readyToPublish = seed !== 'true' || result.applied === true;
-            startCommit = startCommit || (0, publish_1.readBranchHead)(gitRoot, mainBranch);
-            core.setOutput('startCommit', startCommit || '');
+            const mainHead = result.mainHead ||
+                mainHeadBeforeRun ||
+                (0, publish_1.readBranchHead)(gitRoot, mainBranch);
+            core.setOutput('mainHead', mainHead || '');
             let hasCommitted = false;
             let publishError = null;
             if (!result.hasConflict && !result.hasErrors && readyToPublish) {
@@ -382,7 +386,7 @@ function run() {
                     mainBranch,
                     jsonPaths,
                     mergedFiles: result.mergedFiles || [],
-                    startCommit,
+                    startCommit: mainHead,
                     checkJsonValidity: jsonValidityEnabled,
                     createCommit: createCommitInput !== 'false',
                     hooks: postMergeHooks,
@@ -399,6 +403,9 @@ function run() {
             core.setOutput('hasCommitted', hasCommitted ? 'true' : 'false');
             core.setOutput('mergedFiles', result.mergedFiles || '');
             core.setOutput('log', mergerLog.join('\n'));
+            core.setOutput('restoredLocaleKeys', JSON.stringify(result.restoredLocaleKeys || {}));
+            core.setOutput('resolvedConflicts', JSON.stringify(result.resolvedConflicts || {}));
+            core.setOutput('baselineUpdated', (result.baselineUpdated || []).join(','));
             if (result.hasConflict) {
                 core.error('Conflict merging JSON files...');
                 core.setFailed('Conflict merging JSON files');
@@ -741,16 +748,33 @@ exports.finishMerge = finishMerge;
 /***/ }),
 
 /***/ 9321:
-/***/ (function(__unused_webpack_module, exports) {
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
 
-// Adapter for the library's baseline seed command (json-merge-shopify 1.1.0).
-// The seed compares main with live-mirror path by path. Without a decisions
-// file it only reports the differences. With a reviewed decisions file it
-// applies the "take from live" decisions to main and writes the baseline;
-// the action then runs the post-merge hooks, validates and commits as it
-// does after a merge.
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
 var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
     function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
     return new (P || (P = Promise))(function (resolve, reject) {
@@ -761,17 +785,57 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.runSeed = void 0;
-const runSeed = (merger, options, logger) => __awaiter(void 0, void 0, void 0, function* () {
-    if (typeof merger.seed !== 'function') {
-        throw new Error('Seed mode needs @smartimpact-it/json-merge-shopify 1.1.0 or newer, and the bundled version has no seed command.');
+exports.applySeed = exports.readSeedDecisions = exports.planSeed = void 0;
+const fs = __importStar(__nccwpck_require__(7147));
+const unsupported = () => new Error('Seed mode needs @smartimpact-it/json-merge-shopify 1.1.0 or newer, and the bundled version has no seed command.');
+const getErrorMessage = (error) => {
+    if (error instanceof Error)
+        return error.message;
+    return String(error);
+};
+const planSeed = (merger, library, logger) => __awaiter(void 0, void 0, void 0, function* () {
+    if (typeof merger.planSeed !== 'function' ||
+        typeof library.formatSeedPlan !== 'function' ||
+        typeof library.seedDecisionsTemplate !== 'function') {
+        throw unsupported();
     }
-    logger.info(options.decisionsFile
-        ? `Seeding the merge baseline with the decisions in ${options.decisionsFile}...`
-        : 'Listing the differences between main and live-mirror. No decisions file was given, so nothing is applied or committed.');
-    return merger.seed(options);
+    logger.info('Listing the differences between main and live-mirror. No decisions file was given, so nothing is applied or committed.');
+    const plan = yield merger.planSeed();
+    const template = library.seedDecisionsTemplate(plan);
+    return {
+        plan,
+        report: library.formatSeedPlan(plan),
+        decisionsTemplate: typeof template === 'string'
+            ? template
+            : JSON.stringify(template, null, 2)
+    };
 });
-exports.runSeed = runSeed;
+exports.planSeed = planSeed;
+const readSeedDecisions = (file) => {
+    let text;
+    try {
+        text = fs.readFileSync(file, 'utf8');
+    }
+    catch (error) {
+        throw new Error(`Could not read the seed decisions file ${file}: ${getErrorMessage(error)}`);
+    }
+    try {
+        return JSON.parse(text);
+    }
+    catch (error) {
+        throw new Error(`The seed decisions file ${file} is not valid JSON: ${getErrorMessage(error)}`);
+    }
+};
+exports.readSeedDecisions = readSeedDecisions;
+const applySeed = (merger, decisionsFile, logger) => __awaiter(void 0, void 0, void 0, function* () {
+    if (typeof merger.applySeed !== 'function') {
+        throw unsupported();
+    }
+    const decisions = (0, exports.readSeedDecisions)(decisionsFile);
+    logger.info(`Seeding the merge baseline with the decisions in ${decisionsFile}...`);
+    return merger.applySeed(decisions);
+});
+exports.applySeed = applySeed;
 
 
 /***/ }),

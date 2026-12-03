@@ -112,9 +112,9 @@ jobs:
 | `postMergeScriptCommandContinueOnError` | Alias for `post-merge-script-command-continue-on-error` | `false`                                                                                                                       |
 | `allow-locale-deletions-from-live` | Let `live-mirror` delete translation keys from `locales/*.json` (see [Locale safety net](#locale-safety-net)) | `false` |
 | `require-baseline`               | Stop instead of guessing a merge base when a path has no baseline entry (see [Merge baseline](#merge-baseline)) | `false` |
-| `live-deploy-commit-pattern`     | Pattern that identifies deploy commits on `live-mirror` | Leave blank for the library default |
+| `live-deploy-commit-pattern`     | JavaScript regular expression (no flags) matched against the full message of `live-mirror` commits to find deploys | Leave blank for the library default, `^Sync from production` |
 | `seed`                           | Run the baseline seed instead of a merge (see [Seeding the baseline](#seeding-the-baseline)) | `false` |
-| `seed-decisions-file`            | Seed mode: reviewed decisions file, relative to the repository root | Leave blank to only report the differences |
+| `seed-decisions-file`            | Seed mode: reviewed decisions file (JSON), absolute or relative to the repository root | Leave blank to only report the differences |
 
 ## Outputs
 
@@ -126,33 +126,42 @@ jobs:
 | `hasCommitted` | `true` when the action created a commit |
 | `mergedFiles`  | The merged files |
 | `log`          | The output of the merge process |
-| `startCommit`  | The `main` commit the run started from (see [Publishing](#publishing)) |
-| `seedReport`   | Seed mode: the differences between `main` and `live-mirror` |
+| `mainHead`     | The `main` commit the run started from (see [Publishing](#publishing)) |
+| `restoredLocaleKeys` | JSON object: for each locale file, the translation keys the [locale safety net](#locale-safety-net) kept (`{}` when none) |
+| `resolvedConflicts` | JSON object: for each file, the conflicts and edit/delete outcomes that `preferred` resolved (`{}` when none) |
+| `baselineUpdated` | Comma-separated theme paths whose [baseline](#merge-baseline) entry advanced in this run |
+| `seedReport`   | Seed mode without a decisions file: the differences between `main` and `live-mirror` |
+| `seedDecisionsTemplate` | Seed mode without a decisions file: JSON for the decisions file, every decision still `null` |
 
 Automated commits include Shopify shop and editor information in the commit body when the `live-mirror` commits provide it. The title remains the configured `commit-message`. A `Shopify-Source-Commit` footer prevents older editors from being included again; on the first run, the action uses the last `[AUTOMATED]` commit time as a best-effort boundary.
 
 ## Locale safety net
 
-A sync never deletes a translation key from `main`. After the merge, every key that `main` has in a `locales/*.json` file and that the merge result dropped is put back, at any depth. `live-mirror` can still add keys and change values, and `main` can still delete keys. Template, section and config files are not affected: deleting a section or block in the theme editor still reaches `main`. The keys put back are listed in the log and in the commit body, under "Kept translation keys".
+A sync never deletes a translation key from `main`. After the merge, every key that `main` has in a `locales/*.json` file and that the merge result dropped is put back, at any depth. `live-mirror` can still add keys and change values, and `main` can still delete keys. Template, section and config files are not affected: deleting a section or block in the theme editor still reaches `main`. The keys put back are listed in the log, in the commit body under "Kept translation keys", and in the `restoredLocaleKeys` output.
 
 Set `allow-locale-deletions-from-live` to `true` to let deletions from `live-mirror` through, as before. The option needs `@smartimpact-it/json-merge-shopify` 1.0.43 or newer, which this release bundles. It is a safety net, not the fix for the merge base: until a repository is seeded and `require-baseline` is on, value changes and template edits that `main` has not deployed yet can still be reverted.
 
 ## Merge baseline
 
-The 3-way merge needs a base: the last version of each file that `main` accepted from the live theme. Library 1.1.0 keeps it in `.github/live-mirror-baseline/`. Every sync that processes a live change to a path records the live commit and content it accepted for that path, and commits the baseline together with the theme JSON. If only the baseline changed, the sync makes a commit with just the baseline. A deploy commit on `live-mirror` replaces the stored base only when it carries the provenance trailers that the deploy workflow writes (`Main-Source-Commit:`, `Production-Source-Commit:`, `Deployed-Paths:`). Use `live-deploy-commit-pattern` when your deploy commits use a different subject than the library default.
+The 3-way merge needs a base: the last version of each file that `main` accepted from the live theme. Library 1.1.0 keeps it in `.github/live-mirror-baseline/`, once the repository is [seeded](#seeding-the-baseline). Every sync that processes a live change to a path then records the live commit and content it accepted for that path, and commits the baseline together with the theme JSON, only when the whole merge succeeded. If only the baseline changed, the sync makes a commit with just the baseline. The `baselineUpdated` output lists the paths that advanced.
+
+A deploy commit on `live-mirror` replaces the stored base for a path only when all of these hold:
+- its message matches `live-deploy-commit-pattern` (default `^Sync from production`, tested against the full message, so `^` anchors at the subject);
+- it carries a `Main-Source-Commit: <sha>` trailer naming an ancestor of `main`, and a `Deployed-Paths:` trailer that covers the path;
+- its content for the path is byte for byte the content at that `main` commit.
 
 The baseline folder is not deployed and is not matched by `json-paths`. Add it to `.prettierignore`, and do not edit it by hand.
 
-With `require-baseline: false` (the default), a path with no baseline entry falls back to the old base selection, so repositories that have not been seeded keep working as before. Seed the repository first, then set `require-baseline: true`: a path without an entry, or an unreadable baseline, then stops the run and publishes nothing.
+With `require-baseline: false` (the default), the baseline is used once `.github/live-mirror-baseline/index.json` exists on `main`. Until then, the sync keeps the old base selection and writes no baseline, so repositories that have not been seeded keep working as before. Seed the repository first, then set `require-baseline: true`: the run then stops and publishes nothing when `index.json` is missing on `main`, or when a path that needs a merge base has no entry.
 
 ## Seeding the baseline
 
 Seeding records, once, which differences between `main` and `live-mirror` are `main`'s own work and which are live changes that `main` should take. Run it in two steps with `seed: true`:
 
-1. Without `seed-decisions-file`, the action only reports the differences, path by path and key by key, in the log and in the `seedReport` output. Nothing is committed.
-2. Review the differences, write the decisions file, and run again with `seed-decisions-file` pointing at it. The action applies the "take" decisions to `main`, writes the baseline from live's current content, then runs the post-merge hooks, validates and commits everything in one commit, like a merge.
+1. Without `seed-decisions-file`, the action only plans: it lists the differences, path by path and key by key, in the log and in the `seedReport` output, and puts a decisions template in the `seedDecisionsTemplate` output, with every decision `null`. Nothing is committed.
+2. Fill in every decision in the template: keep `main`'s version, or take live's. Then run again with `seed-decisions-file` pointing at the file. It can be an absolute path, for example under `$RUNNER_TEMP`, or a path relative to the repository root. The action reads the file and the library applies it: it refuses if a difference is still undecided, or if a decision no longer matches the current difference (main or live changed since the plan). It applies the "take" decisions to `main`, writes the baseline from live's current content, and records the seed in `.github/live-mirror-baseline/seed.json`. The action then runs the post-merge hooks, validates, and commits everything in one commit, like a merge.
 
-The decisions file format is defined by `@smartimpact-it/json-merge-shopify` (`npx json-merge-shopify seed --help`).
+The same seed is available locally: `npx json-merge-shopify seed --plan <file>`, `--decisions <file>` or `--interactive`.
 
 ## Publishing
 
@@ -161,7 +170,7 @@ The action owns validation and the commit, whatever a config file says:
 1. The merge (or the seed) runs. A conflict or a merge error publishes nothing.
 2. The post-merge hooks run. A failing hook publishes nothing, unless the hooks continue on error.
 3. Everything is staged, and Shopify Theme Check validates the final tree: every file matching `json-paths`, plus every JSON file the merge or a hook added or changed. Invalid JSON publishes nothing.
-4. The action commits only on the `main` commit the run started from (the `startCommit` output). If HEAD is no longer `main` at that commit, for example because a hook committed, or if `origin` has moved `main` since, the run fails and commits nothing. The next run merges from the new head. Without an `origin` remote, only the local head is checked.
+4. The action commits only on the `main` commit the run started from (the `mainHead` output, as library 1.1.0 reports it). If HEAD is no longer `main` at that commit, for example because a hook committed, or if `origin` has moved `main` since, the run fails and commits nothing. The next run merges from the new head. Without an `origin` remote, only the local head is checked.
 
 With `create-commit: false`, steps 1 to 3 still run, but nothing is staged or committed.
 
