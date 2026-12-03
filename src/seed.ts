@@ -6,6 +6,10 @@ import * as fs from 'fs'
 // commits nothing. With a reviewed decisions file, the library applies it
 // and stages the result; the action then runs the post-merge hooks,
 // validates and commits, as it does after a merge.
+//
+// Both planSeed() and applySeed() throw when they refuse: a dirty work tree
+// (untracked files included, so a decisions file inside the repository
+// must be committed), an undecided or stale decision, or unreadable JSON.
 
 export interface SeedPlan {
   mainHead?: string
@@ -15,12 +19,15 @@ export interface SeedPlan {
 }
 
 export interface SeedResult {
-  mainHead?: string
+  hasCommitted?: boolean
+  // Theme and baseline files the seed changed.
+  changedFiles?: string[]
+  // Theme files only.
   mergedFiles?: string[]
-  hasConflict?: boolean
-  hasErrors?: boolean
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  error?: any
+  taken?: unknown
+  kept?: unknown
+  mainHead?: string
+  liveHead?: string
 }
 
 // GitMerger methods added in 1.1.0.

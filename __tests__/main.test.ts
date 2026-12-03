@@ -310,6 +310,42 @@ describe('result outputs', () => {
     )
   })
 
+  test('outputs the message of an error object, such as a BaselineError', async () => {
+    const error = new Error('templates/index.json has no baseline entry')
+    error.name = 'BaselineError'
+    const run = await runActionWithInputs(
+      {'require-baseline': 'true'},
+      {
+        instance: {
+          run: async () => ({hasErrors: true, error, mergedFiles: []})
+        }
+      }
+    )
+
+    expect(run.finishMerge).not.toHaveBeenCalled()
+    expect(run.outputs.error).toBe('templates/index.json has no baseline entry')
+    expect(run.setFailed).toHaveBeenCalledWith(
+      'templates/index.json has no baseline entry'
+    )
+  })
+
+  test('reports an exception from the merge through the outputs', async () => {
+    const run = await runActionWithInputs(
+      {},
+      {
+        instance: {
+          run: async () => {
+            throw new Error('git checkout failed')
+          }
+        }
+      }
+    )
+
+    expect(run.outputs.hasErrors).toBe('true')
+    expect(run.outputs.error).toBe('git checkout failed')
+    expect(run.setFailed).toHaveBeenCalledWith('git checkout failed')
+  })
+
   test('outputs empty values when the library reports none', async () => {
     const run = await runActionWithInputs({})
 
@@ -366,8 +402,16 @@ describe('seed mode', () => {
     }
     const file = writeDecisions(JSON.stringify(decisions))
     const applySeed = jest.fn(async () => ({
+      hasCommitted: false,
+      changedFiles: [
+        'templates/index.json',
+        '.github/live-mirror-baseline/index.json'
+      ],
+      mergedFiles: ['templates/index.json'],
+      taken: 1,
+      kept: 0,
       mainHead: 'seed-head',
-      mergedFiles: ['templates/index.json']
+      liveHead: 'live-head'
     }))
     try {
       const run = await runActionWithInputs(
@@ -405,6 +449,7 @@ describe('seed mode', () => {
 
       expect(applySeed).not.toHaveBeenCalled()
       expect(run.finishMerge).not.toHaveBeenCalled()
+      expect(run.outputs.hasErrors).toBe('true')
       expect(run.setFailed).toHaveBeenCalledWith(
         expect.stringContaining(
           `The seed decisions file ${file} is not valid JSON`
@@ -413,6 +458,48 @@ describe('seed mode', () => {
     } finally {
       rmSync(path.dirname(file), {recursive: true, force: true})
     }
+  })
+
+  test('reports a refused seed through the outputs', async () => {
+    const file = writeDecisions('{"version": 1, "decisions": []}')
+    const message = 'templates/index.json sections.main: decision is still null'
+    const applySeed = jest.fn(async () => {
+      throw new Error(message)
+    })
+    try {
+      const run = await runActionWithInputs(
+        {seed: 'true', 'seed-decisions-file': file, 'create-commit': 'true'},
+        {instance: {applySeed}, library: seedLibrary}
+      )
+
+      expect(run.finishMerge).not.toHaveBeenCalled()
+      expect(run.outputs).toEqual(
+        expect.objectContaining({
+          hasErrors: 'true',
+          hasCommitted: 'false',
+          error: message
+        })
+      )
+      expect(run.setFailed).toHaveBeenCalledWith(message)
+    } finally {
+      rmSync(path.dirname(file), {recursive: true, force: true})
+    }
+  })
+
+  test('reports a refused plan through the outputs', async () => {
+    const message = 'The work tree has uncommitted changes.'
+    const planSeed = jest.fn(async () => {
+      throw new Error(message)
+    })
+    const run = await runActionWithInputs(
+      {seed: 'true'},
+      {instance: {planSeed}, library: seedLibrary}
+    )
+
+    expect(run.outputs.seedReport).toBeUndefined()
+    expect(run.outputs.hasErrors).toBe('true')
+    expect(run.outputs.error).toBe(message)
+    expect(run.setFailed).toHaveBeenCalledWith(message)
   })
 
   test.each([
