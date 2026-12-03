@@ -41,7 +41,7 @@ const hasStagedChanges = (gitRoot, executor) => {
         throw error;
     }
 };
-const stageAndCommitPostMergeChanges = (_a) => __awaiter(void 0, [_a], void 0, function* ({ gitRoot, commit, logger, executor = child_process_1.execFileSync }) {
+const stageAndCommitPostMergeChanges = (_a) => __awaiter(void 0, [_a], void 0, function* ({ gitRoot, commit, logger, executor = child_process_1.execFileSync, beforeCommit }) {
     logger.info('Staging post-merge changes...');
     executor('git', ['-C', gitRoot, 'add', '-A'], {
         stdio: 'inherit'
@@ -58,6 +58,9 @@ const stageAndCommitPostMergeChanges = (_a) => __awaiter(void 0, [_a], void 0, f
     if (!hasStagedChanges(gitRoot, executor)) {
         logger.info('No staged changes to commit after post-merge hooks.');
         return false;
+    }
+    if (beforeCommit) {
+        yield beforeCommit();
     }
     logger.info('Creating the commit...');
     return commit();
@@ -126,7 +129,8 @@ const fs = __importStar(__nccwpck_require__(7147));
 const path = __importStar(__nccwpck_require__(1017));
 const prettier_1 = __importDefault(__nccwpck_require__(4588));
 const post_merge_1 = __nccwpck_require__(5206);
-const git_staging_1 = __nccwpck_require__(1591);
+const publish_1 = __nccwpck_require__(6123);
+const seed_1 = __nccwpck_require__(9321);
 const defaults = {
     'json-paths': 'config/*.json,locales/*.json,templates/**/*.json,sections/**/*.json',
     'main-branch': 'main',
@@ -146,7 +150,11 @@ const defaults = {
     postMergeCommand: '',
     'post-merge-script-command-continue-on-error': 'false',
     postMergeScriptCommandContinueOnError: 'false',
-    'allow-locale-deletions-from-live': 'false'
+    'allow-locale-deletions-from-live': 'false',
+    'require-baseline': 'false',
+    'live-deploy-commit-pattern': '',
+    seed: 'false',
+    'seed-decisions-file': ''
 };
 const unique = (values) => {
     return values.filter((value, index) => value && values.indexOf(value) === index);
@@ -241,6 +249,10 @@ function run() {
             const configFile = getInput('config-file');
             const createCommitInput = getInput('create-commit');
             const allowLocaleDeletionsFromLive = getInput('allow-locale-deletions-from-live');
+            const requireBaseline = getInput('require-baseline');
+            const liveDeployCommitPattern = getInput('live-deploy-commit-pattern');
+            const seed = getInput('seed');
+            const seedDecisionsFile = getInput('seed-decisions-file');
             const postMergeHooks = getPostMergeHookOptions();
             // Get the project path from current working directory
             const gitRoot = process.env.GITHUB_WORKSPACE || process.cwd();
@@ -309,27 +321,20 @@ function run() {
             core.info(`configFile: ${configFile}`);
             core.info(`createCommit: ${createCommitInput}`);
             core.info(`allowLocaleDeletionsFromLive: ${allowLocaleDeletionsFromLive}`);
+            core.info(`requireBaseline: ${requireBaseline}`);
+            core.info(`liveDeployCommitPattern: ${liveDeployCommitPattern}`);
+            core.info(`seed: ${seed}`);
+            core.info(`seedDecisionsFile: ${seedDecisionsFile}`);
             core.info(`postMergeNodeScript: ${postMergeHooks.postMergeNodeScript}`);
             core.info(`postMergeScript: ${postMergeHooks.postMergeScript}`);
             core.info(`postMergeScriptCommandContinueOnError: ${postMergeHooks.continueOnError}`);
             core.info(`gitRoot: ${gitRoot}`);
-            const mergerOptions = {
-                gitRoot,
+            const mergerOptions = Object.assign({ gitRoot,
                 jsonPaths,
                 mainBranch,
                 productionBranch,
-                liveMirrorBranch,
-                createCommit: false,
-                checkJsonValidity: checkJsonValidity === 'true',
-                preferred: preferred,
-                formatter,
-                commitMessage,
-                exitIfNoExistingDeployment: exitIfNoExistingDeployment === 'true',
-                runLocallyOnly: runLocallyOnly === 'true',
-                logger,
-                verbose: verbose === 'true',
-                allowLocaleDeletionsFromLive: allowLocaleDeletionsFromLive === 'true'
-            };
+                liveMirrorBranch, createCommit: false, checkJsonValidity: checkJsonValidity === 'true', preferred: preferred, formatter,
+                commitMessage, exitIfNoExistingDeployment: exitIfNoExistingDeployment === 'true', runLocallyOnly: runLocallyOnly === 'true', logger, verbose: verbose === 'true', allowLocaleDeletionsFromLive: allowLocaleDeletionsFromLive === 'true', requireBaseline: requireBaseline === 'true' }, (liveDeployCommitPattern ? { liveDeployCommitPattern } : {}));
             // Initialize the merger
             core.info('\nInitializing the GitMerger...');
             let merger;
@@ -340,30 +345,57 @@ function run() {
                 // If no config file was provided, let GitMerger try to find one.
                 merger = new json_merge_shopify_1.GitMerger(null, mergerOptions);
             }
-            // Run the merge (commit is always deferred to this action)
-            core.info('Running the GitMerger...');
-            const result = yield merger.run();
-            let hasCommitted = false;
-            if (!result.hasConflict && !result.hasErrors) {
-                (0, post_merge_1.runPostMergeHooks)(postMergeHooks, {
-                    gitRoot,
-                    mergedFiles: result.mergedFiles,
-                    hasConflict: false,
-                    hasErrors: false
+            // The action validates and commits the final tree itself, after the
+            // post-merge hooks. A config file can override the action's options, so
+            // read the effective validation setting before turning the library's own
+            // validation and commit off.
+            const jsonValidityEnabled = merger.checkJsonValidity;
+            merger.checkJsonValidity = false;
+            merger.createCommit = false;
+            // The main commit this run builds on. If main is not checked out yet,
+            // the merger creates it, and it is read after the merge instead.
+            let startCommit = (0, publish_1.readBranchHead)(gitRoot, mainBranch);
+            let result;
+            if (seed === 'true') {
+                result = yield (0, seed_1.runSeed)(merger, {
+                    decisionsFile: seedDecisionsFile
+                        ? path.resolve(gitRoot, seedDecisionsFile)
+                        : null
                 }, core);
-                // Create the commit if requested
-                if (createCommitInput !== 'false') {
-                    hasCommitted = yield (0, git_staging_1.stageAndCommitPostMergeChanges)({
-                        gitRoot,
-                        commit: () => __awaiter(this, void 0, void 0, function* () { return merger.commit(); }),
-                        logger: core
-                    });
+                if (result.report) {
+                    core.info(result.report);
+                    core.setOutput('seedReport', result.report);
                 }
+            }
+            else {
+                core.info('Running the GitMerger...');
+                result = yield merger.run();
+            }
+            const readyToPublish = seed !== 'true' || result.applied === true;
+            startCommit = startCommit || (0, publish_1.readBranchHead)(gitRoot, mainBranch);
+            core.setOutput('startCommit', startCommit || '');
+            let hasCommitted = false;
+            let publishError = null;
+            if (!result.hasConflict && !result.hasErrors && readyToPublish) {
+                const finished = yield (0, publish_1.finishMerge)({
+                    gitRoot,
+                    mainBranch,
+                    jsonPaths,
+                    mergedFiles: result.mergedFiles || [],
+                    startCommit,
+                    checkJsonValidity: jsonValidityEnabled,
+                    createCommit: createCommitInput !== 'false',
+                    hooks: postMergeHooks,
+                    merger,
+                    logger: core
+                });
+                hasCommitted = finished.hasCommitted;
+                publishError = finished.error;
             }
             // Output the result
             core.setOutput('hasConflict', result.hasConflict ? 'true' : 'false');
-            core.setOutput('hasErrors', result.hasErrors ? 'true' : 'false');
-            core.setOutput('error', result.error || '');
+            core.setOutput('hasErrors', result.hasErrors || publishError ? 'true' : 'false');
+            core.setOutput('error', result.error || publishError || '');
             core.setOutput('hasCommitted', hasCommitted ? 'true' : 'false');
             core.setOutput('mergedFiles', result.mergedFiles || '');
             core.setOutput('log', mergerLog.join('\n'));
@@ -374,6 +406,9 @@ function run() {
             if (result.hasErrors) {
                 core.error(result.error || 'Error merging JSON files...');
                 core.setFailed(result.error || 'Error merging JSON files');
+            }
+            if (publishError) {
+                core.setFailed(publishError);
             }
             if (hasCommitted) {
                 core.info('Committed the merged JSON files...');
@@ -496,6 +531,247 @@ const runPostMergeHooks = (options, context, logger, executor = child_process_1.
     }
 };
 exports.runPostMergeHooks = runPostMergeHooks;
+
+
+/***/ }),
+
+/***/ 6123:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.finishMerge = exports.assertMainUnchanged = exports.listJsonFilesToValidate = exports.readBranchHead = exports.PublishBlockedError = void 0;
+const child_process_1 = __nccwpck_require__(2081);
+const git_staging_1 = __nccwpck_require__(1591);
+const post_merge_1 = __nccwpck_require__(5206);
+// Raised when publishing must stop without a commit. The message says why.
+class PublishBlockedError extends Error {
+}
+exports.PublishBlockedError = PublishBlockedError;
+const unique = (values) => values.filter((value, index) => value && values.indexOf(value) === index);
+const splitNul = (output) => output
+    .toString()
+    .split('\0')
+    .filter(value => value.length > 0);
+const git = (executor, gitRoot, args) => {
+    return executor('git', ['-C', gitRoot, ...args], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe']
+    }).toString();
+};
+const getErrorMessage = (error) => {
+    if (error instanceof Error)
+        return error.message;
+    return String(error);
+};
+/**
+ * The commit a local branch points to, or null when the branch does not
+ * exist.
+ */
+const readBranchHead = (gitRoot, branch, executor = child_process_1.execFileSync) => {
+    try {
+        const head = git(executor, gitRoot, [
+            'rev-parse',
+            '--verify',
+            '--quiet',
+            `refs/heads/${branch}^{commit}`
+        ]).trim();
+        return head || null;
+    }
+    catch (_a) {
+        return null;
+    }
+};
+exports.readBranchHead = readBranchHead;
+/**
+ * The JSON files to validate in the final tree: every file in the index or
+ * the working tree that matches `jsonPaths`, plus every added or changed
+ * JSON file, so that JSON a post-merge hook wrote outside `jsonPaths` is
+ * validated too. Paths are relative to `gitRoot`.
+ */
+const listJsonFilesToValidate = (gitRoot, jsonPaths, executor = child_process_1.execFileSync) => {
+    const pathspecs = jsonPaths
+        .map(jsonPath => jsonPath.trim())
+        .filter(jsonPath => jsonPath.length > 0)
+        .map(jsonPath => `:(glob)${jsonPath}`);
+    const matching = pathspecs.length > 0
+        ? splitNul(git(executor, gitRoot, [
+            'ls-files',
+            '-z',
+            '--cached',
+            '--others',
+            '--exclude-standard',
+            '--',
+            ...pathspecs
+        ]))
+        : [];
+    const changed = splitNul(git(executor, gitRoot, [
+        'diff',
+        '--name-only',
+        '-z',
+        '--diff-filter=d',
+        'HEAD'
+    ]));
+    const untracked = splitNul(git(executor, gitRoot, ['ls-files', '-z', '--others', '--exclude-standard']));
+    return unique([
+        ...matching,
+        ...[...changed, ...untracked].filter(file => file.endsWith('.json'))
+    ]);
+};
+exports.listJsonFilesToValidate = listJsonFilesToValidate;
+/**
+ * Publish only on the head the run started from. Throws
+ * PublishBlockedError when HEAD is no longer `mainBranch` at
+ * `startCommit`, or when the remote's `mainBranch` has moved. Without the
+ * remote (a local run), only the local check applies.
+ */
+const assertMainUnchanged = ({ gitRoot, mainBranch, startCommit, logger, remote = 'origin', executor = child_process_1.execFileSync }) => {
+    if (!startCommit) {
+        throw new PublishBlockedError(`Could not tell which "${mainBranch}" commit the run started from. Nothing was committed.`);
+    }
+    let branch = '';
+    try {
+        branch = git(executor, gitRoot, [
+            'symbolic-ref',
+            '--quiet',
+            '--short',
+            'HEAD'
+        ]).trim();
+    }
+    catch (_a) {
+        branch = '';
+    }
+    if (branch !== mainBranch) {
+        throw new PublishBlockedError(`Expected to commit on "${mainBranch}", but HEAD is ${branch ? `on "${branch}"` : 'detached'}. Nothing was committed.`);
+    }
+    const head = git(executor, gitRoot, ['rev-parse', 'HEAD']).trim();
+    if (head !== startCommit) {
+        throw new PublishBlockedError(`"${mainBranch}" moved locally from ${startCommit} to ${head} during the run, for example through a commit in a post-merge hook. Nothing was committed.`);
+    }
+    try {
+        git(executor, gitRoot, ['remote', 'get-url', remote]);
+    }
+    catch (_b) {
+        logger.warning(`There is no "${remote}" remote, so only the local "${mainBranch}" head was checked.`);
+        return;
+    }
+    let remoteHead;
+    try {
+        remoteHead =
+            git(executor, gitRoot, [
+                'ls-remote',
+                remote,
+                `refs/heads/${mainBranch}`
+            ]).split(/\s+/)[0] || '';
+    }
+    catch (error) {
+        throw new PublishBlockedError(`Could not read "${mainBranch}" from "${remote}" to confirm the run still builds on ${startCommit}: ${getErrorMessage(error)}. Nothing was committed.`);
+    }
+    if (remoteHead !== startCommit) {
+        throw new PublishBlockedError(remoteHead
+            ? `"${mainBranch}" moved on "${remote}" from ${startCommit} to ${remoteHead} during the run. Nothing was committed; the next run merges from the new head.`
+            : `"${remote}" has no "${mainBranch}" branch. Nothing was committed.`);
+    }
+    logger.info(`"${mainBranch}" is still at ${startCommit} on "${remote}".`);
+};
+exports.assertMainUnchanged = assertMainUnchanged;
+/**
+ * Everything after a clean merge: run the post-merge hooks, then validate
+ * the final tree, then commit it, but only on the head the run started
+ * from. A hook failure throws (unless the hooks continue on error); a
+ * validation failure or a moved head returns an error and commits nothing.
+ */
+const finishMerge = (_a) => __awaiter(void 0, [_a], void 0, function* ({ gitRoot, mainBranch, jsonPaths, mergedFiles, startCommit, checkJsonValidity, createCommit, hooks, merger, logger, remote, executor = child_process_1.execFileSync, hookExecutor }) {
+    (0, post_merge_1.runPostMergeHooks)(hooks, { gitRoot, mergedFiles, hasConflict: false, hasErrors: false }, logger, hookExecutor);
+    const validateFinalTree = () => __awaiter(void 0, void 0, void 0, function* () {
+        if (!checkJsonValidity)
+            return;
+        const files = (0, exports.listJsonFilesToValidate)(gitRoot, jsonPaths, executor);
+        logger.info(`Validating ${files.length} JSON files in the final tree, after the post-merge hooks...`);
+        if (!(yield merger.validateJson(files))) {
+            throw new PublishBlockedError('There are errors in the JSON files. Please fix them first.');
+        }
+    });
+    try {
+        if (createCommit) {
+            const hasCommitted = yield (0, git_staging_1.stageAndCommitPostMergeChanges)({
+                gitRoot,
+                commit: () => __awaiter(void 0, void 0, void 0, function* () { return merger.commit(); }),
+                logger,
+                executor,
+                beforeCommit: () => __awaiter(void 0, void 0, void 0, function* () {
+                    yield validateFinalTree();
+                    (0, exports.assertMainUnchanged)({
+                        gitRoot,
+                        mainBranch,
+                        startCommit,
+                        logger,
+                        remote,
+                        executor
+                    });
+                })
+            });
+            return { hasCommitted, error: null };
+        }
+        if (git(executor, gitRoot, ['status', '--porcelain']).trim()) {
+            yield validateFinalTree();
+        }
+        return { hasCommitted: false, error: null };
+    }
+    catch (error) {
+        if (error instanceof PublishBlockedError) {
+            return { hasCommitted: false, error: error.message };
+        }
+        throw error;
+    }
+});
+exports.finishMerge = finishMerge;
+
+
+/***/ }),
+
+/***/ 9321:
+/***/ (function(__unused_webpack_module, exports) {
+
+"use strict";
+
+// Adapter for the library's baseline seed command (json-merge-shopify 1.1.0).
+// The seed compares main with live-mirror path by path. Without a decisions
+// file it only reports the differences. With a reviewed decisions file it
+// applies the "take from live" decisions to main and writes the baseline;
+// the action then runs the post-merge hooks, validates and commits as it
+// does after a merge.
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.runSeed = void 0;
+const runSeed = (merger, options, logger) => __awaiter(void 0, void 0, void 0, function* () {
+    if (typeof merger.seed !== 'function') {
+        throw new Error('Seed mode needs @smartimpact-it/json-merge-shopify 1.1.0 or newer, and the bundled version has no seed command.');
+    }
+    logger.info(options.decisionsFile
+        ? `Seeding the merge baseline with the decisions in ${options.decisionsFile}...`
+        : 'Listing the differences between main and live-mirror. No decisions file was given, so nothing is applied or committed.');
+    return merger.seed(options);
+});
+exports.runSeed = runSeed;
 
 
 /***/ }),

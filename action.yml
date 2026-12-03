@@ -87,6 +87,20 @@ inputs:
     required: false
     description: 'Let the live-mirror branch delete translation keys from locales/*.json. When false, keys that main has but the merge result dropped are put back.'
     default: 'false'
+  require-baseline:
+    required: false
+    description: 'Stop instead of guessing a merge base when a path has no entry in the merge baseline (.github/live-mirror-baseline/). Turn on once the repository is seeded.'
+    default: 'false'
+  live-deploy-commit-pattern:
+    required: false
+    description: 'Pattern that identifies deploy commits on the live-mirror branch. Leave blank for the library default.'
+  seed:
+    required: false
+    description: 'Run the baseline seed instead of a merge. Without seed-decisions-file it only reports the differences between main and live-mirror.'
+    default: 'false'
+  seed-decisions-file:
+    required: false
+    description: 'Seed mode: reviewed decisions file, relative to the repository root. The seed applies it, writes the baseline and commits.'
 
 outputs:
   hasConflict:
@@ -107,6 +121,12 @@ outputs:
   log:
     description: 'The output of the merge process'
     value: ${{ steps.merge-json.outputs.log }}
+  startCommit:
+    description: 'The main commit the run started from. The action commits only on top of it, and only while origin still points main at it.'
+    value: ${{ steps.merge-json.outputs.startCommit }}
+  seedReport:
+    description: 'Seed mode: the differences between main and live-mirror, as reported by the seed'
+    value: ${{ steps.merge-json.outputs.seedReport }}
 
 runs:
   using: 'composite'
@@ -252,6 +272,10 @@ runs:
         INPUT_POST_MERGE_SCRIPT_COMMAND_CONTINUE_ON_ERROR: ${{ inputs.post-merge-script-command-continue-on-error }}
         INPUT_POSTMERGESCRIPTCOMMANDCONTINUEONERROR: ${{ inputs.postMergeScriptCommandContinueOnError }}
         INPUT_ALLOW_LOCALE_DELETIONS_FROM_LIVE: ${{ inputs.allow-locale-deletions-from-live }}
+        INPUT_REQUIRE_BASELINE: ${{ inputs.require-baseline }}
+        INPUT_LIVE_DEPLOY_COMMIT_PATTERN: ${{ inputs.live-deploy-commit-pattern }}
+        INPUT_SEED: ${{ inputs.seed }}
+        INPUT_SEED_DECISIONS_FILE: ${{ inputs.seed-decisions-file }}
       run: |
         pwd
         node dist/index.js

@@ -111,6 +111,23 @@ jobs:
 | `post-merge-script-command-continue-on-error` | Continue when the post-merge script or command fails | `false`                                                                                                                           |
 | `postMergeScriptCommandContinueOnError` | Alias for `post-merge-script-command-continue-on-error` | `false`                                                                                                                       |
 | `allow-locale-deletions-from-live` | Let `live-mirror` delete translation keys from `locales/*.json` (see [Locale safety net](#locale-safety-net)) | `false` |
+| `require-baseline`               | Stop instead of guessing a merge base when a path has no baseline entry (see [Merge baseline](#merge-baseline)) | `false` |
+| `live-deploy-commit-pattern`     | Pattern that identifies deploy commits on `live-mirror` | Leave blank for the library default |
+| `seed`                           | Run the baseline seed instead of a merge (see [Seeding the baseline](#seeding-the-baseline)) | `false` |
+| `seed-decisions-file`            | Seed mode: reviewed decisions file, relative to the repository root | Leave blank to only report the differences |
+
+## Outputs
+
+| Output         | Description |
+| -------------- | ----------- |
+| `hasConflict`  | `true` when the merge has conflicts |
+| `hasErrors`    | `true` when the merge, the JSON validation or the head check failed |
+| `error`        | The error message |
+| `hasCommitted` | `true` when the action created a commit |
+| `mergedFiles`  | The merged files |
+| `log`          | The output of the merge process |
+| `startCommit`  | The `main` commit the run started from (see [Publishing](#publishing)) |
+| `seedReport`   | Seed mode: the differences between `main` and `live-mirror` |
 
 Automated commits include Shopify shop and editor information in the commit body when the `live-mirror` commits provide it. The title remains the configured `commit-message`. A `Shopify-Source-Commit` footer prevents older editors from being included again; on the first run, the action uses the last `[AUTOMATED]` commit time as a best-effort boundary.
 
@@ -118,11 +135,41 @@ Automated commits include Shopify shop and editor information in the commit body
 
 A sync never deletes a translation key from `main`. After the merge, every key that `main` has in a `locales/*.json` file and that the merge result dropped is put back, at any depth. `live-mirror` can still add keys and change values, and `main` can still delete keys. Template, section and config files are not affected: deleting a section or block in the theme editor still reaches `main`. The merger logs the keys it put back.
 
-Set `allow-locale-deletions-from-live` to `true` to let deletions from `live-mirror` through, as before. The option needs `@smartimpact-it/json-merge-shopify` 1.0.43 or newer, which this release bundles. It is a safety net, not the fix for the merge base: value changes and template edits that `main` has not deployed yet can still be reverted until the merge-base fix is enabled.
+Set `allow-locale-deletions-from-live` to `true` to let deletions from `live-mirror` through, as before. The option needs `@smartimpact-it/json-merge-shopify` 1.0.43 or newer, which this release bundles. It is a safety net, not the fix for the merge base: until a repository is seeded and `require-baseline` is on, value changes and template edits that `main` has not deployed yet can still be reverted.
+
+## Merge baseline
+
+The 3-way merge needs a base: the last version of each file that `main` accepted from the live theme. Library 1.1.0 keeps it in `.github/live-mirror-baseline/`. Every sync that processes a live change to a path records the live commit and content it accepted for that path, and commits the baseline together with the theme JSON. If only the baseline changed, the sync makes a commit with just the baseline. A deploy commit on `live-mirror` replaces the stored base only when it carries the provenance trailers that the deploy workflow writes (`Main-Source-Commit:`, `Production-Source-Commit:`, `Deployed-Paths:`). Use `live-deploy-commit-pattern` when your deploy commits use a different subject than the library default.
+
+The baseline folder is not deployed and is not matched by `json-paths`. Add it to `.prettierignore`, and do not edit it by hand.
+
+With `require-baseline: false` (the default), a path with no baseline entry falls back to the old base selection, so repositories that have not been seeded keep working as before. Seed the repository first, then set `require-baseline: true`: a path without an entry, or an unreadable baseline, then stops the run and publishes nothing.
+
+## Seeding the baseline
+
+Seeding records, once, which differences between `main` and `live-mirror` are `main`'s own work and which are live changes that `main` should take. Run it in two steps with `seed: true`:
+
+1. Without `seed-decisions-file`, the action only reports the differences, path by path and key by key, in the log and in the `seedReport` output. Nothing is committed.
+2. Review the differences, write the decisions file, and run again with `seed-decisions-file` pointing at it. The action applies the "take" decisions to `main`, writes the baseline from live's current content, then runs the post-merge hooks, validates and commits everything in one commit, like a merge.
+
+The decisions file format is defined by `@smartimpact-it/json-merge-shopify` (`npx json-merge-shopify seed --help`).
+
+## Publishing
+
+The action owns validation and the commit, whatever a config file says:
+
+1. The merge (or the seed) runs. A conflict or a merge error publishes nothing.
+2. The post-merge hooks run. A failing hook publishes nothing, unless the hooks continue on error.
+3. Everything is staged, and Shopify Theme Check validates the final tree: every file matching `json-paths`, plus every JSON file the merge or a hook added or changed. Invalid JSON publishes nothing.
+4. The action commits only on the `main` commit the run started from (the `startCommit` output). If HEAD is no longer `main` at that commit, for example because a hook committed, or if `origin` has moved `main` since, the run fails and commits nothing. The next run merges from the new head. Without an `origin` remote, only the local head is checked.
+
+With `create-commit: false`, steps 1 to 3 still run, but nothing is staged or committed.
+
+The push after the commit is a plain fast-forward, so git rejects it if `main` moves between the check and the push. On v1 the push step then logs "No changes to push" instead of failing. When `push-after-commit` is `false` and a later step pushes, that step should push without force.
 
 ## Post-merge hooks
 
-Post-merge hooks run only when the merge finishes without conflicts or errors. They run before the action creates a commit.
+Post-merge hooks run only when the merge finishes without conflicts or errors. They run before JSON validation, so their output is validated with the merge result, and before the action creates a commit (see [Publishing](#publishing)).
 
 Use `post-merge-node-script` when you want to run a repository-relative Node.js script. The action resolves the path from the repository root and runs it with Node.
 
