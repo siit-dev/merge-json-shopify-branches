@@ -217,6 +217,9 @@ export interface FinishMergeOptions {
   mergedFiles: string[]
   startCommit: string | null
   checkJsonValidity: boolean
+  // When false, Theme Check errors are reported as warnings and the commit
+  // goes ahead. Defaults to true.
+  failOnInvalidJson?: boolean
   createCommit: boolean
   hooks: PostMergeHookOptions
   merger: PublishingMerger
@@ -245,6 +248,7 @@ export const finishMerge = async ({
   mergedFiles,
   startCommit,
   checkJsonValidity,
+  failOnInvalidJson = true,
   createCommit,
   hooks,
   merger,
@@ -267,8 +271,13 @@ export const finishMerge = async ({
       `Validating ${files.length} JSON files in the final tree, after the post-merge hooks...`
     )
     if (!(await merger.validateJson(files))) {
-      throw new PublishBlockedError(
-        'There are errors in the JSON files. Please fix them first.'
+      if (failOnInvalidJson) {
+        throw new PublishBlockedError(
+          'There are errors in the JSON files. Please fix them first.'
+        )
+      }
+      logger.warning(
+        'Shopify Theme Check reported the errors above. Committing anyway, because fail-on-invalid-json is false.'
       )
     }
   }

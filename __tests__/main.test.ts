@@ -166,7 +166,8 @@ describe('merger options', () => {
       'require-baseline': 'false',
       'live-deploy-commit-pattern': undefined,
       seed: 'false',
-      'seed-decisions-file': undefined
+      'seed-decisions-file': undefined,
+      'fail-on-invalid-json': 'false'
     }
     for (const [input, defaultValue] of Object.entries(inputs)) {
       expect(actionDefinition.inputs[input].default).toBe(defaultValue)
@@ -213,6 +214,16 @@ describe('publishing after the merge', () => {
     )
     expect(run.outputs.mainHead).toBe('start-commit')
     expect(run.setFailed).not.toHaveBeenCalled()
+  })
+
+  test('passes fail-on-invalid-json to the publishing step (off by default on v1)', async () => {
+    expect(finishOptions(await runActionWithInputs({})).failOnInvalidJson).toBe(
+      false
+    )
+    expect(
+      finishOptions(await runActionWithInputs({'fail-on-invalid-json': 'true'}))
+        .failOnInvalidJson
+    ).toBe(true)
   })
 
   test('skips final validation when check-json-validity is false', async () => {

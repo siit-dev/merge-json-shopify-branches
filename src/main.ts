@@ -38,7 +38,8 @@ const defaults: Record<string, string> = {
   'require-baseline': 'false',
   'live-deploy-commit-pattern': '',
   seed: 'false',
-  'seed-decisions-file': ''
+  'seed-decisions-file': '',
+  'fail-on-invalid-json': 'false'
 }
 
 // Options added after the library version this action was first typed
@@ -194,6 +195,7 @@ async function run(): Promise<void> {
     const liveDeployCommitPattern = getInput('live-deploy-commit-pattern')
     const seed = getInput('seed')
     const seedDecisionsFile = getInput('seed-decisions-file')
+    const failOnInvalidJson = getInput('fail-on-invalid-json')
     const postMergeHooks = getPostMergeHookOptions()
 
     // Get the project path from current working directory
@@ -274,6 +276,7 @@ async function run(): Promise<void> {
     core.info(`liveDeployCommitPattern: ${liveDeployCommitPattern}`)
     core.info(`seed: ${seed}`)
     core.info(`seedDecisionsFile: ${seedDecisionsFile}`)
+    core.info(`failOnInvalidJson: ${failOnInvalidJson}`)
     core.info(`postMergeNodeScript: ${postMergeHooks.postMergeNodeScript}`)
     core.info(`postMergeScript: ${postMergeHooks.postMergeScript}`)
     core.info(
@@ -374,6 +377,7 @@ async function run(): Promise<void> {
         mergedFiles: result.mergedFiles || [],
         startCommit: mainHead,
         checkJsonValidity: jsonValidityEnabled,
+        failOnInvalidJson: failOnInvalidJson === 'true',
         createCommit: createCommitInput !== 'false',
         hooks: postMergeHooks,
         merger,
