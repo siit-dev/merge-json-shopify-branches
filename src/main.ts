@@ -1,4 +1,5 @@
 import * as core from '@actions/core'
+import * as jsonMergeShopify from '@smartimpact-it/json-merge-shopify'
 import {
   GitMerger,
   GitMergerOptions,
@@ -9,12 +10,9 @@ import {execSync} from 'child_process'
 import * as fs from 'fs'
 import * as path from 'path'
 import prettier from 'prettier'
-import {
-  PostMergeHookOptions,
-  resolvePostMergeHookOptions,
-  runPostMergeHooks
-} from './post-merge'
-import {stageAndCommitPostMergeChanges} from './git-staging'
+import {PostMergeHookOptions, resolvePostMergeHookOptions} from './post-merge'
+import {finishMerge, readBranchHead} from './publish'
+import {applySeed, planSeed, SeedCapableMerger, SeedLibrary} from './seed'
 
 const defaults: Record<string, string> = {
   'json-paths':
@@ -36,7 +34,11 @@ const defaults: Record<string, string> = {
   postMergeCommand: '',
   'post-merge-script-command-continue-on-error': 'false',
   postMergeScriptCommandContinueOnError: 'false',
-  'allow-locale-deletions-from-live': 'false'
+  'allow-locale-deletions-from-live': 'false',
+  'require-baseline': 'false',
+  'live-deploy-commit-pattern': '',
+  seed: 'false',
+  'seed-decisions-file': ''
 }
 
 // Options added after the library version this action was first typed
@@ -44,12 +46,20 @@ const defaults: Record<string, string> = {
 // library release, while the library itself ignores options it predates.
 type ActionMergerOptions = GitMergerOptions & {
   allowLocaleDeletionsFromLive?: boolean
+  requireBaseline?: boolean
+  liveDeployCommitPattern?: string | null
 }
 
 // Result fields of newer library releases, for the same reason.
 type ActionMergerResult = GitMergerResult & {
   // file -> dotted translation keys the locale safety net kept (1.0.43)
   restoredLocaleKeys?: Record<string, string[]>
+  // main's commit when the merge started (1.1.0)
+  mainHead?: string
+  // file -> conflicts and edit/delete outcomes resolved by `preferred` (1.1.0)
+  resolvedConflicts?: Record<string, unknown[]>
+  // theme paths whose baseline entry advanced (1.1.0)
+  baselineUpdated?: string[]
 }
 
 const unique = (values: string[]): string[] => {
@@ -128,6 +138,14 @@ const getPostMergeHookOptions = (): PostMergeHookOptions => {
   )
 }
 
+// The library reports errors as Error objects (a BaselineError, for
+// instance); outputs need the message, not the object.
+const describeError = (error: unknown): string => {
+  if (!error) return ''
+  if (error instanceof Error) return error.message
+  return String(error)
+}
+
 const logger: Logger = (
   message: string | Error,
   type: 'log' | 'warn' | 'error' | 'success'
@@ -172,6 +190,10 @@ async function run(): Promise<void> {
     const allowLocaleDeletionsFromLive = getInput(
       'allow-locale-deletions-from-live'
     )
+    const requireBaseline = getInput('require-baseline')
+    const liveDeployCommitPattern = getInput('live-deploy-commit-pattern')
+    const seed = getInput('seed')
+    const seedDecisionsFile = getInput('seed-decisions-file')
     const postMergeHooks = getPostMergeHookOptions()
 
     // Get the project path from current working directory
@@ -248,6 +270,10 @@ async function run(): Promise<void> {
     core.info(`configFile: ${configFile}`)
     core.info(`createCommit: ${createCommitInput}`)
     core.info(`allowLocaleDeletionsFromLive: ${allowLocaleDeletionsFromLive}`)
+    core.info(`requireBaseline: ${requireBaseline}`)
+    core.info(`liveDeployCommitPattern: ${liveDeployCommitPattern}`)
+    core.info(`seed: ${seed}`)
+    core.info(`seedDecisionsFile: ${seedDecisionsFile}`)
     core.info(`postMergeNodeScript: ${postMergeHooks.postMergeNodeScript}`)
     core.info(`postMergeScript: ${postMergeHooks.postMergeScript}`)
     core.info(
@@ -270,7 +296,10 @@ async function run(): Promise<void> {
       runLocallyOnly: runLocallyOnly === 'true',
       logger,
       verbose: verbose === 'true',
-      allowLocaleDeletionsFromLive: allowLocaleDeletionsFromLive === 'true'
+      allowLocaleDeletionsFromLive: allowLocaleDeletionsFromLive === 'true',
+      requireBaseline: requireBaseline === 'true',
+      // Leave the library default in place when the input is empty.
+      ...(liveDeployCommitPattern ? {liveDeployCommitPattern} : {})
     }
 
     // Initialize the merger
@@ -283,38 +312,84 @@ async function run(): Promise<void> {
       merger = new GitMerger(null, mergerOptions)
     }
 
-    // Run the merge (commit is always deferred to this action)
-    core.info('Running the GitMerger...')
-    const result: ActionMergerResult = await merger.run()
+    // The action validates and commits the final tree itself, after the
+    // post-merge hooks. A config file can override the action's options, so
+    // read the effective validation setting before turning the library's own
+    // validation and commit off.
+    const jsonValidityEnabled = merger.checkJsonValidity
+    merger.checkJsonValidity = false
+    merger.createCommit = false
+
+    // The main commit this run builds on. Library 1.1.0 reports it as
+    // mainHead; older releases do not, so read it here too. If main is not
+    // checked out yet, the merger creates it, and it is read afterwards.
+    const mainHeadBeforeRun = readBranchHead(gitRoot, mainBranch)
+
+    let result: ActionMergerResult
+    let readyToPublish = true
+    try {
+      if (seed === 'true' && !seedDecisionsFile) {
+        const planned = await planSeed(
+          merger as unknown as SeedCapableMerger,
+          jsonMergeShopify as unknown as SeedLibrary,
+          core
+        )
+        core.info(planned.report)
+        core.setOutput('seedReport', planned.report)
+        core.setOutput('seedDecisionsTemplate', planned.decisionsTemplate)
+        result = {mainHead: planned.plan.mainHead, mergedFiles: []}
+        readyToPublish = false
+      } else if (seed === 'true') {
+        result = await applySeed(
+          merger as unknown as SeedCapableMerger,
+          path.resolve(gitRoot, seedDecisionsFile),
+          core
+        )
+      } else {
+        core.info('Running the GitMerger...')
+        result = await merger.run()
+      }
+    } catch (error) {
+      // The seed reports every refusal (a dirty work tree, an undecided or
+      // stale decision) by throwing, and run() can throw too. Report it
+      // through the outputs like any other merge error.
+      result = {hasErrors: true, error, mergedFiles: []}
+    }
+    const errorMessage = describeError(result.error)
+
+    const mainHead =
+      result.mainHead ||
+      mainHeadBeforeRun ||
+      readBranchHead(gitRoot, mainBranch)
+    core.setOutput('mainHead', mainHead || '')
 
     let hasCommitted = false
+    let publishError: string | null = null
 
-    if (!result.hasConflict && !result.hasErrors) {
-      runPostMergeHooks(
-        postMergeHooks,
-        {
-          gitRoot,
-          mergedFiles: result.mergedFiles,
-          hasConflict: false,
-          hasErrors: false
-        },
-        core
-      )
-
-      // Create the commit if requested
-      if (createCommitInput !== 'false') {
-        hasCommitted = await stageAndCommitPostMergeChanges({
-          gitRoot,
-          commit: async () => merger.commit(),
-          logger: core
-        })
-      }
+    if (!result.hasConflict && !result.hasErrors && readyToPublish) {
+      const finished = await finishMerge({
+        gitRoot,
+        mainBranch,
+        jsonPaths,
+        mergedFiles: result.mergedFiles || [],
+        startCommit: mainHead,
+        checkJsonValidity: jsonValidityEnabled,
+        createCommit: createCommitInput !== 'false',
+        hooks: postMergeHooks,
+        merger,
+        logger: core
+      })
+      hasCommitted = finished.hasCommitted
+      publishError = finished.error
     }
 
     // Output the result
     core.setOutput('hasConflict', result.hasConflict ? 'true' : 'false')
-    core.setOutput('hasErrors', result.hasErrors ? 'true' : 'false')
-    core.setOutput('error', result.error || '')
+    core.setOutput(
+      'hasErrors',
+      result.hasErrors || publishError ? 'true' : 'false'
+    )
+    core.setOutput('error', errorMessage || publishError || '')
     core.setOutput('hasCommitted', hasCommitted ? 'true' : 'false')
     core.setOutput('mergedFiles', result.mergedFiles || '')
     core.setOutput('log', mergerLog.join('\n'))
@@ -322,14 +397,22 @@ async function run(): Promise<void> {
       'restoredLocaleKeys',
       JSON.stringify(result.restoredLocaleKeys || {})
     )
+    core.setOutput(
+      'resolvedConflicts',
+      JSON.stringify(result.resolvedConflicts || {})
+    )
+    core.setOutput('baselineUpdated', (result.baselineUpdated || []).join(','))
 
     if (result.hasConflict) {
       core.error('Conflict merging JSON files...')
       core.setFailed('Conflict merging JSON files')
     }
     if (result.hasErrors) {
-      core.error(result.error || 'Error merging JSON files...')
-      core.setFailed(result.error || 'Error merging JSON files')
+      core.error(errorMessage || 'Error merging JSON files...')
+      core.setFailed(errorMessage || 'Error merging JSON files')
+    }
+    if (publishError) {
+      core.setFailed(publishError)
     }
     if (hasCommitted) {
       core.info('Committed the merged JSON files...')

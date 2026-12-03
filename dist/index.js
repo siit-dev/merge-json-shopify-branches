@@ -41,7 +41,7 @@ const hasStagedChanges = (gitRoot, executor) => {
         throw error;
     }
 };
-const stageAndCommitPostMergeChanges = (_a) => __awaiter(void 0, [_a], void 0, function* ({ gitRoot, commit, logger, executor = child_process_1.execFileSync }) {
+const stageAndCommitPostMergeChanges = (_a) => __awaiter(void 0, [_a], void 0, function* ({ gitRoot, commit, logger, executor = child_process_1.execFileSync, beforeCommit }) {
     logger.info('Staging post-merge changes...');
     executor('git', ['-C', gitRoot, 'add', '-A'], {
         stdio: 'inherit'
@@ -58,6 +58,9 @@ const stageAndCommitPostMergeChanges = (_a) => __awaiter(void 0, [_a], void 0, f
     if (!hasStagedChanges(gitRoot, executor)) {
         logger.info('No staged changes to commit after post-merge hooks.');
         return false;
+    }
+    if (beforeCommit) {
+        yield beforeCommit();
     }
     logger.info('Creating the commit...');
     return commit();
@@ -120,13 +123,15 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 const core = __importStar(__nccwpck_require__(2186));
+const jsonMergeShopify = __importStar(__nccwpck_require__(8546));
 const json_merge_shopify_1 = __nccwpck_require__(8546);
 const child_process_1 = __nccwpck_require__(2081);
 const fs = __importStar(__nccwpck_require__(7147));
 const path = __importStar(__nccwpck_require__(1017));
 const prettier_1 = __importDefault(__nccwpck_require__(4588));
 const post_merge_1 = __nccwpck_require__(5206);
-const git_staging_1 = __nccwpck_require__(1591);
+const publish_1 = __nccwpck_require__(6123);
+const seed_1 = __nccwpck_require__(9321);
 const defaults = {
     'json-paths': 'config/*.json,locales/*.json,templates/**/*.json,sections/**/*.json',
     'main-branch': 'main',
@@ -146,7 +151,11 @@ const defaults = {
     postMergeCommand: '',
     'post-merge-script-command-continue-on-error': 'false',
     postMergeScriptCommandContinueOnError: 'false',
-    'allow-locale-deletions-from-live': 'false'
+    'allow-locale-deletions-from-live': 'false',
+    'require-baseline': 'false',
+    'live-deploy-commit-pattern': '',
+    seed: 'false',
+    'seed-decisions-file': ''
 };
 const unique = (values) => {
     return values.filter((value, index) => value && values.indexOf(value) === index);
@@ -205,6 +214,15 @@ const getPostMergeHookOptions = () => {
         postMergeCommandAlias: getRawInput(['postMergeCommand'])
     }, core);
 };
+// The library reports errors as Error objects (a BaselineError, for
+// instance); outputs need the message, not the object.
+const describeError = (error) => {
+    if (!error)
+        return '';
+    if (error instanceof Error)
+        return error.message;
+    return String(error);
+};
 const logger = (message, type) => {
     switch (type) {
         case 'log':
@@ -241,6 +259,10 @@ function run() {
             const configFile = getInput('config-file');
             const createCommitInput = getInput('create-commit');
             const allowLocaleDeletionsFromLive = getInput('allow-locale-deletions-from-live');
+            const requireBaseline = getInput('require-baseline');
+            const liveDeployCommitPattern = getInput('live-deploy-commit-pattern');
+            const seed = getInput('seed');
+            const seedDecisionsFile = getInput('seed-decisions-file');
             const postMergeHooks = getPostMergeHookOptions();
             // Get the project path from current working directory
             const gitRoot = process.env.GITHUB_WORKSPACE || process.cwd();
@@ -309,27 +331,20 @@ function run() {
             core.info(`configFile: ${configFile}`);
             core.info(`createCommit: ${createCommitInput}`);
             core.info(`allowLocaleDeletionsFromLive: ${allowLocaleDeletionsFromLive}`);
+            core.info(`requireBaseline: ${requireBaseline}`);
+            core.info(`liveDeployCommitPattern: ${liveDeployCommitPattern}`);
+            core.info(`seed: ${seed}`);
+            core.info(`seedDecisionsFile: ${seedDecisionsFile}`);
             core.info(`postMergeNodeScript: ${postMergeHooks.postMergeNodeScript}`);
             core.info(`postMergeScript: ${postMergeHooks.postMergeScript}`);
             core.info(`postMergeScriptCommandContinueOnError: ${postMergeHooks.continueOnError}`);
             core.info(`gitRoot: ${gitRoot}`);
-            const mergerOptions = {
-                gitRoot,
+            const mergerOptions = Object.assign({ gitRoot,
                 jsonPaths,
                 mainBranch,
                 productionBranch,
-                liveMirrorBranch,
-                createCommit: false,
-                checkJsonValidity: checkJsonValidity === 'true',
-                preferred: preferred,
-                formatter,
-                commitMessage,
-                exitIfNoExistingDeployment: exitIfNoExistingDeployment === 'true',
-                runLocallyOnly: runLocallyOnly === 'true',
-                logger,
-                verbose: verbose === 'true',
-                allowLocaleDeletionsFromLive: allowLocaleDeletionsFromLive === 'true'
-            };
+                liveMirrorBranch, createCommit: false, checkJsonValidity: checkJsonValidity === 'true', preferred: preferred, formatter,
+                commitMessage, exitIfNoExistingDeployment: exitIfNoExistingDeployment === 'true', runLocallyOnly: runLocallyOnly === 'true', logger, verbose: verbose === 'true', allowLocaleDeletionsFromLive: allowLocaleDeletionsFromLive === 'true', requireBaseline: requireBaseline === 'true' }, (liveDeployCommitPattern ? { liveDeployCommitPattern } : {}));
             // Initialize the merger
             core.info('\nInitializing the GitMerger...');
             let merger;
@@ -340,41 +355,85 @@ function run() {
                 // If no config file was provided, let GitMerger try to find one.
                 merger = new json_merge_shopify_1.GitMerger(null, mergerOptions);
             }
-            // Run the merge (commit is always deferred to this action)
-            core.info('Running the GitMerger...');
-            const result = yield merger.run();
-            let hasCommitted = false;
-            if (!result.hasConflict && !result.hasErrors) {
-                (0, post_merge_1.runPostMergeHooks)(postMergeHooks, {
-                    gitRoot,
-                    mergedFiles: result.mergedFiles,
-                    hasConflict: false,
-                    hasErrors: false
-                }, core);
-                // Create the commit if requested
-                if (createCommitInput !== 'false') {
-                    hasCommitted = yield (0, git_staging_1.stageAndCommitPostMergeChanges)({
-                        gitRoot,
-                        commit: () => __awaiter(this, void 0, void 0, function* () { return merger.commit(); }),
-                        logger: core
-                    });
+            // The action validates and commits the final tree itself, after the
+            // post-merge hooks. A config file can override the action's options, so
+            // read the effective validation setting before turning the library's own
+            // validation and commit off.
+            const jsonValidityEnabled = merger.checkJsonValidity;
+            merger.checkJsonValidity = false;
+            merger.createCommit = false;
+            // The main commit this run builds on. Library 1.1.0 reports it as
+            // mainHead; older releases do not, so read it here too. If main is not
+            // checked out yet, the merger creates it, and it is read afterwards.
+            const mainHeadBeforeRun = (0, publish_1.readBranchHead)(gitRoot, mainBranch);
+            let result;
+            let readyToPublish = true;
+            try {
+                if (seed === 'true' && !seedDecisionsFile) {
+                    const planned = yield (0, seed_1.planSeed)(merger, jsonMergeShopify, core);
+                    core.info(planned.report);
+                    core.setOutput('seedReport', planned.report);
+                    core.setOutput('seedDecisionsTemplate', planned.decisionsTemplate);
+                    result = { mainHead: planned.plan.mainHead, mergedFiles: [] };
+                    readyToPublish = false;
                 }
+                else if (seed === 'true') {
+                    result = yield (0, seed_1.applySeed)(merger, path.resolve(gitRoot, seedDecisionsFile), core);
+                }
+                else {
+                    core.info('Running the GitMerger...');
+                    result = yield merger.run();
+                }
+            }
+            catch (error) {
+                // The seed reports every refusal (a dirty work tree, an undecided or
+                // stale decision) by throwing, and run() can throw too. Report it
+                // through the outputs like any other merge error.
+                result = { hasErrors: true, error, mergedFiles: [] };
+            }
+            const errorMessage = describeError(result.error);
+            const mainHead = result.mainHead ||
+                mainHeadBeforeRun ||
+                (0, publish_1.readBranchHead)(gitRoot, mainBranch);
+            core.setOutput('mainHead', mainHead || '');
+            let hasCommitted = false;
+            let publishError = null;
+            if (!result.hasConflict && !result.hasErrors && readyToPublish) {
+                const finished = yield (0, publish_1.finishMerge)({
+                    gitRoot,
+                    mainBranch,
+                    jsonPaths,
+                    mergedFiles: result.mergedFiles || [],
+                    startCommit: mainHead,
+                    checkJsonValidity: jsonValidityEnabled,
+                    createCommit: createCommitInput !== 'false',
+                    hooks: postMergeHooks,
+                    merger,
+                    logger: core
+                });
+                hasCommitted = finished.hasCommitted;
+                publishError = finished.error;
             }
             // Output the result
             core.setOutput('hasConflict', result.hasConflict ? 'true' : 'false');
-            core.setOutput('hasErrors', result.hasErrors ? 'true' : 'false');
-            core.setOutput('error', result.error || '');
+            core.setOutput('hasErrors', result.hasErrors || publishError ? 'true' : 'false');
+            core.setOutput('error', errorMessage || publishError || '');
             core.setOutput('hasCommitted', hasCommitted ? 'true' : 'false');
             core.setOutput('mergedFiles', result.mergedFiles || '');
             core.setOutput('log', mergerLog.join('\n'));
             core.setOutput('restoredLocaleKeys', JSON.stringify(result.restoredLocaleKeys || {}));
+            core.setOutput('resolvedConflicts', JSON.stringify(result.resolvedConflicts || {}));
+            core.setOutput('baselineUpdated', (result.baselineUpdated || []).join(','));
             if (result.hasConflict) {
                 core.error('Conflict merging JSON files...');
                 core.setFailed('Conflict merging JSON files');
             }
             if (result.hasErrors) {
-                core.error(result.error || 'Error merging JSON files...');
-                core.setFailed(result.error || 'Error merging JSON files');
+                core.error(errorMessage || 'Error merging JSON files...');
+                core.setFailed(errorMessage || 'Error merging JSON files');
+            }
+            if (publishError) {
+                core.setFailed(publishError);
             }
             if (hasCommitted) {
                 core.info('Committed the merged JSON files...');
@@ -498,6 +557,304 @@ const runPostMergeHooks = (options, context, logger, executor = child_process_1.
     }
 };
 exports.runPostMergeHooks = runPostMergeHooks;
+
+
+/***/ }),
+
+/***/ 6123:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.finishMerge = exports.assertMainUnchanged = exports.listJsonFilesToValidate = exports.readBranchHead = exports.PublishBlockedError = void 0;
+const child_process_1 = __nccwpck_require__(2081);
+const git_staging_1 = __nccwpck_require__(1591);
+const post_merge_1 = __nccwpck_require__(5206);
+// Raised when publishing must stop without a commit. The message says why.
+class PublishBlockedError extends Error {
+}
+exports.PublishBlockedError = PublishBlockedError;
+const unique = (values) => values.filter((value, index) => value && values.indexOf(value) === index);
+const splitNul = (output) => output
+    .toString()
+    .split('\0')
+    .filter(value => value.length > 0);
+const git = (executor, gitRoot, args) => {
+    return executor('git', ['-C', gitRoot, ...args], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe']
+    }).toString();
+};
+const getErrorMessage = (error) => {
+    if (error instanceof Error)
+        return error.message;
+    return String(error);
+};
+/**
+ * The commit a local branch points to, or null when the branch does not
+ * exist.
+ */
+const readBranchHead = (gitRoot, branch, executor = child_process_1.execFileSync) => {
+    try {
+        const head = git(executor, gitRoot, [
+            'rev-parse',
+            '--verify',
+            '--quiet',
+            `refs/heads/${branch}^{commit}`
+        ]).trim();
+        return head || null;
+    }
+    catch (_a) {
+        return null;
+    }
+};
+exports.readBranchHead = readBranchHead;
+/**
+ * The JSON files to validate in the final tree: every file in the index or
+ * the working tree that matches `jsonPaths`, plus every added or changed
+ * JSON file, so that JSON a post-merge hook wrote outside `jsonPaths` is
+ * validated too. Paths are relative to `gitRoot`.
+ */
+const listJsonFilesToValidate = (gitRoot, jsonPaths, executor = child_process_1.execFileSync) => {
+    const pathspecs = jsonPaths
+        .map(jsonPath => jsonPath.trim())
+        .filter(jsonPath => jsonPath.length > 0)
+        .map(jsonPath => `:(glob)${jsonPath}`);
+    const matching = pathspecs.length > 0
+        ? splitNul(git(executor, gitRoot, [
+            'ls-files',
+            '-z',
+            '--cached',
+            '--others',
+            '--exclude-standard',
+            '--',
+            ...pathspecs
+        ]))
+        : [];
+    const changed = splitNul(git(executor, gitRoot, [
+        'diff',
+        '--name-only',
+        '-z',
+        '--diff-filter=d',
+        'HEAD'
+    ]));
+    const untracked = splitNul(git(executor, gitRoot, ['ls-files', '-z', '--others', '--exclude-standard']));
+    return unique([
+        ...matching,
+        ...[...changed, ...untracked].filter(file => file.endsWith('.json'))
+    ]);
+};
+exports.listJsonFilesToValidate = listJsonFilesToValidate;
+/**
+ * Publish only on the head the run started from. Throws
+ * PublishBlockedError when HEAD is no longer `mainBranch` at
+ * `startCommit`, or when the remote's `mainBranch` has moved. Without the
+ * remote (a local run), only the local check applies.
+ */
+const assertMainUnchanged = ({ gitRoot, mainBranch, startCommit, logger, remote = 'origin', executor = child_process_1.execFileSync }) => {
+    if (!startCommit) {
+        throw new PublishBlockedError(`Could not tell which "${mainBranch}" commit the run started from. Nothing was committed.`);
+    }
+    let branch = '';
+    try {
+        branch = git(executor, gitRoot, [
+            'symbolic-ref',
+            '--quiet',
+            '--short',
+            'HEAD'
+        ]).trim();
+    }
+    catch (_a) {
+        branch = '';
+    }
+    if (branch !== mainBranch) {
+        throw new PublishBlockedError(`Expected to commit on "${mainBranch}", but HEAD is ${branch ? `on "${branch}"` : 'detached'}. Nothing was committed.`);
+    }
+    const head = git(executor, gitRoot, ['rev-parse', 'HEAD']).trim();
+    if (head !== startCommit) {
+        throw new PublishBlockedError(`"${mainBranch}" moved locally from ${startCommit} to ${head} during the run, for example through a commit in a post-merge hook. Nothing was committed.`);
+    }
+    try {
+        git(executor, gitRoot, ['remote', 'get-url', remote]);
+    }
+    catch (_b) {
+        logger.warning(`There is no "${remote}" remote, so only the local "${mainBranch}" head was checked.`);
+        return;
+    }
+    let remoteHead;
+    try {
+        remoteHead =
+            git(executor, gitRoot, [
+                'ls-remote',
+                remote,
+                `refs/heads/${mainBranch}`
+            ]).split(/\s+/)[0] || '';
+    }
+    catch (error) {
+        throw new PublishBlockedError(`Could not read "${mainBranch}" from "${remote}" to confirm the run still builds on ${startCommit}: ${getErrorMessage(error)}. Nothing was committed.`);
+    }
+    if (remoteHead !== startCommit) {
+        throw new PublishBlockedError(remoteHead
+            ? `"${mainBranch}" moved on "${remote}" from ${startCommit} to ${remoteHead} during the run. Nothing was committed; the next run merges from the new head.`
+            : `"${remote}" has no "${mainBranch}" branch. Nothing was committed.`);
+    }
+    logger.info(`"${mainBranch}" is still at ${startCommit} on "${remote}".`);
+};
+exports.assertMainUnchanged = assertMainUnchanged;
+/**
+ * Everything after a clean merge: run the post-merge hooks, then validate
+ * the final tree, then commit it, but only on the head the run started
+ * from. A hook failure throws (unless the hooks continue on error); a
+ * validation failure or a moved head returns an error and commits nothing.
+ */
+const finishMerge = (_a) => __awaiter(void 0, [_a], void 0, function* ({ gitRoot, mainBranch, jsonPaths, mergedFiles, startCommit, checkJsonValidity, createCommit, hooks, merger, logger, remote, executor = child_process_1.execFileSync, hookExecutor }) {
+    (0, post_merge_1.runPostMergeHooks)(hooks, { gitRoot, mergedFiles, hasConflict: false, hasErrors: false }, logger, hookExecutor);
+    const validateFinalTree = () => __awaiter(void 0, void 0, void 0, function* () {
+        if (!checkJsonValidity)
+            return;
+        const files = (0, exports.listJsonFilesToValidate)(gitRoot, jsonPaths, executor);
+        logger.info(`Validating ${files.length} JSON files in the final tree, after the post-merge hooks...`);
+        if (!(yield merger.validateJson(files))) {
+            throw new PublishBlockedError('There are errors in the JSON files. Please fix them first.');
+        }
+    });
+    try {
+        if (createCommit) {
+            const hasCommitted = yield (0, git_staging_1.stageAndCommitPostMergeChanges)({
+                gitRoot,
+                commit: () => __awaiter(void 0, void 0, void 0, function* () { return merger.commit(); }),
+                logger,
+                executor,
+                beforeCommit: () => __awaiter(void 0, void 0, void 0, function* () {
+                    yield validateFinalTree();
+                    (0, exports.assertMainUnchanged)({
+                        gitRoot,
+                        mainBranch,
+                        startCommit,
+                        logger,
+                        remote,
+                        executor
+                    });
+                })
+            });
+            return { hasCommitted, error: null };
+        }
+        if (git(executor, gitRoot, ['status', '--porcelain']).trim()) {
+            yield validateFinalTree();
+        }
+        return { hasCommitted: false, error: null };
+    }
+    catch (error) {
+        if (error instanceof PublishBlockedError) {
+            return { hasCommitted: false, error: error.message };
+        }
+        throw error;
+    }
+});
+exports.finishMerge = finishMerge;
+
+
+/***/ }),
+
+/***/ 9321:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.applySeed = exports.readSeedDecisions = exports.planSeed = void 0;
+const fs = __importStar(__nccwpck_require__(7147));
+const unsupported = () => new Error('Seed mode needs @smartimpact-it/json-merge-shopify 1.1.0 or newer, and the bundled version has no seed command.');
+const getErrorMessage = (error) => {
+    if (error instanceof Error)
+        return error.message;
+    return String(error);
+};
+const planSeed = (merger, library, logger) => __awaiter(void 0, void 0, void 0, function* () {
+    if (typeof merger.planSeed !== 'function' ||
+        typeof library.formatSeedPlan !== 'function' ||
+        typeof library.seedDecisionsTemplate !== 'function') {
+        throw unsupported();
+    }
+    logger.info('Listing the differences between main and live-mirror. No decisions file was given, so nothing is applied or committed.');
+    const plan = yield merger.planSeed();
+    const template = library.seedDecisionsTemplate(plan);
+    return {
+        plan,
+        report: library.formatSeedPlan(plan),
+        decisionsTemplate: typeof template === 'string'
+            ? template
+            : JSON.stringify(template, null, 2)
+    };
+});
+exports.planSeed = planSeed;
+const readSeedDecisions = (file) => {
+    let text;
+    try {
+        text = fs.readFileSync(file, 'utf8');
+    }
+    catch (error) {
+        throw new Error(`Could not read the seed decisions file ${file}: ${getErrorMessage(error)}`);
+    }
+    try {
+        return JSON.parse(text);
+    }
+    catch (error) {
+        throw new Error(`The seed decisions file ${file} is not valid JSON: ${getErrorMessage(error)}`);
+    }
+};
+exports.readSeedDecisions = readSeedDecisions;
+const applySeed = (merger, decisionsFile, logger) => __awaiter(void 0, void 0, void 0, function* () {
+    if (typeof merger.applySeed !== 'function') {
+        throw unsupported();
+    }
+    const decisions = (0, exports.readSeedDecisions)(decisionsFile);
+    logger.info(`Seeding the merge baseline with the decisions in ${decisionsFile}...`);
+    return merger.applySeed(decisions);
+});
+exports.applySeed = applySeed;
 
 
 /***/ }),
@@ -2568,6 +2925,8 @@ const path_1 = __importDefault(__nccwpck_require__(1017));
 const glob = __importStar(__nccwpck_require__(482));
 const Merger_1 = __nccwpck_require__(9484);
 const restoreDroppedKeys_1 = __nccwpck_require__(1245);
+const baseline_1 = __nccwpck_require__(4947);
+const seed_1 = __nccwpck_require__(4861);
 // @ts-ignore
 const prettier_1 = __importDefault(__nccwpck_require__(4588));
 const app_root_path_1 = __importDefault(__nccwpck_require__(4808));
@@ -2596,6 +2955,8 @@ exports.defaultGitMergerOptions = {
     ancestorIdentifier: null,
     createNewFiles: false,
     allowLocaleDeletionsFromLive: false,
+    requireBaseline: false,
+    liveDeployCommitPattern: '^Sync from production',
     logger: null,
     verbose: false,
 };
@@ -2615,7 +2976,24 @@ class GitMerger {
         this.lastMergedFiles = null;
         /** Translation keys the locale safety net kept in the last run, by file. */
         this.restoredLocaleKeys = new Map();
+        /** Keys both sides changed in the last run, by file. */
+        this.resolvedConflicts = new Map();
+        /** Where each path's merge base came from in the last run. */
+        this.baseSources = new Map();
+        /** Theme paths whose baseline entry advanced in the last run. */
+        this.baselineUpdated = [];
         this.lastSourceCommit = null;
+        /** `main`'s commit when the last run (or seed) started. */
+        this.mainHead = null;
+        /** Whether `commit()` must check that `main` did not move. */
+        this.guardHead = false;
+        this.lastRunFailed = false;
+        this.baselineIndex = null;
+        this.baselineUpdates = new Map();
+        this.baselineProblems = [];
+        this.deployCandidates = null;
+        this.gitCache = new Map();
+        this.pendingSeedMessage = null;
         /**
          * Remove the git root prefix from the file path.
          *
@@ -2645,7 +3023,7 @@ class GitMerger {
                 ...extraOptions,
             };
         }
-        const { jsonPaths, gitRoot, createCommit, mainBranch, liveMirrorBranch, productionBranch, preferred, checkJsonValidity, failIfThemeCheckMissing, commitMessage, formatter, exitIfNoExistingDeployment, runLocallyOnly, ancestorIdentifier, createNewFiles, allowLocaleDeletionsFromLive, logger, verbose, } = mergedOptions;
+        const { jsonPaths, gitRoot, createCommit, mainBranch, liveMirrorBranch, productionBranch, preferred, checkJsonValidity, failIfThemeCheckMissing, commitMessage, formatter, exitIfNoExistingDeployment, runLocallyOnly, ancestorIdentifier, createNewFiles, allowLocaleDeletionsFromLive, requireBaseline, liveDeployCommitPattern, logger, verbose, } = mergedOptions;
         // Get the git root as the node module root
         const projectRoot = app_root_path_1.default.toString();
         this.gitRoot = gitRoot || projectRoot;
@@ -2664,6 +3042,10 @@ class GitMerger {
         this.verbose = verbose;
         this.createNewFiles = createNewFiles;
         this.allowLocaleDeletionsFromLive = !!allowLocaleDeletionsFromLive;
+        this.requireBaseline = !!requireBaseline;
+        this.liveDeployCommitPattern = liveDeployCommitPattern
+            ? new RegExp(liveDeployCommitPattern)
+            : null;
         if (formatter) {
             this.formatter = formatter;
         }
@@ -2721,9 +3103,38 @@ class GitMerger {
         }
         return config;
     }
-    async run() {
+    /**
+     * Forget the state of a previous run.
+     */
+    resetRunState() {
         this.lastSourceCommit = null;
+        this.lastMergedFiles = null;
         this.restoredLocaleKeys = new Map();
+        this.resolvedConflicts = new Map();
+        this.baseSources = new Map();
+        this.baselineUpdated = [];
+        this.mainHead = null;
+        this.guardHead = false;
+        this.lastRunFailed = true;
+        this.baselineIndex = null;
+        this.baselineUpdates = new Map();
+        this.baselineProblems = [];
+        this.deployCandidates = null;
+        this.gitCache = new Map();
+        this.pendingSeedMessage = null;
+    }
+    /** The run-level details shared by every result. */
+    runDetails() {
+        return {
+            restoredLocaleKeys: Object.fromEntries(this.restoredLocaleKeys),
+            resolvedConflicts: Object.fromEntries(this.resolvedConflicts),
+            baselineUpdated: [...this.baselineUpdated],
+            baseSources: Object.fromEntries(this.baseSources),
+            ...(this.mainHead ? { mainHead: this.mainHead } : {}),
+        };
+    }
+    async run() {
+        this.resetRunState();
         // 0. Do we have uncommitted changes?
         let status = await this.git.status();
         if (status.files.length > 0) {
@@ -2741,24 +3152,42 @@ class GitMerger {
             await this.git.checkout(this.mainBranch);
             // 3b. Get the current branch
             await this.checkCurrentBranch();
+            this.mainHead = (await this.git.revparse([this.mainBranch])).trim();
+            // 3c. Load the live-mirror baseline, if there is one.
+            try {
+                await this.loadBaseline();
+            }
+            catch (error) {
+                await this.logError(error);
+                return { hasErrors: true, error, ...this.runDetails() };
+            }
             // 4. Merge the JSON files - take the last file content from all 3 branches: main, live-mirror and production
             const { hasConflict, mergedFiles } = await this.mergeJsonFiles(allJsons);
             // 3b. Check if there are conflicts - if there are, abort the commit and ask the user to resolve them.
             if (status.conflicted.length > 0 || hasConflict) {
                 await this.logError('There are conflicts in the merge. Please do the merge manually.');
-                return { hasConflict: true };
+                return { hasConflict: true, ...this.runDetails() };
             }
+            // 4b. Missing or inconsistent baseline state: stop, publish nothing.
+            if (this.baselineProblems.length > 0) {
+                const error = new baseline_1.BaselineError(`The live-mirror baseline cannot be used; nothing was published. Reconcile it (for example with the seed command):\n- ${this.baselineProblems.join('\n- ')}`);
+                await this.logError(error);
+                return { hasErrors: true, hasConflict, error, ...this.runDetails() };
+            }
+            // 4c. Record what main accepted, together with the merged JSON.
+            await this.writeBaseline();
             // 5. Check if there are committed changes
             status = await this.git.status();
             if (status.files.length == 0) {
                 this.lastMergedFiles = [];
+                this.lastRunFailed = false;
                 await this.logSuccess('No changes to commit');
                 return {
                     hasCommitted: false,
                     hasErrors: false,
                     mergedFiles,
                     hasConflict,
-                    restoredLocaleKeys: Object.fromEntries(this.restoredLocaleKeys),
+                    ...this.runDetails(),
                 };
             }
             // 5b. Check the JSON validity using theme check. Merges can sometimes create invalid JSON files. If there are errors, we will abort the commit and ask the user to fix them.
@@ -2767,19 +3196,26 @@ class GitMerger {
                 if (!isValid) {
                     const error = new Error('There are errors in the JSON files. Please fix them first.');
                     await this.logError(error);
-                    return { hasErrors: true, mergedFiles, hasConflict, error };
+                    return {
+                        hasErrors: true,
+                        mergedFiles,
+                        hasConflict,
+                        error,
+                        ...this.runDetails(),
+                    };
                 }
             }
             // 6. Commit the changes
             const filesToCommit = await this.getStagedFiles();
             this.lastMergedFiles = filesToCommit;
+            this.lastRunFailed = false;
             const hasCommitted = await this.maybeCreateCommit(filesToCommit);
             return {
                 hasCommitted,
                 hasErrors: false,
                 mergedFiles,
                 hasConflict,
-                restoredLocaleKeys: Object.fromEntries(this.restoredLocaleKeys),
+                ...this.runDetails(),
             };
         }
         catch (error) {
@@ -2880,7 +3316,11 @@ class GitMerger {
             const filename = this.removeGitRootPrefix(file);
             const gitIgnored = await this.git.checkIgnore(filename);
             const isGitIgnored = gitIgnored.length > 0;
-            if (isGitIgnored) {
+            if ((0, baseline_1.isBaselinePath)(filename)) {
+                // The baseline store holds copies of theme files; never merge it.
+                ignoredJsons.push(file);
+            }
+            else if (isGitIgnored) {
                 ignoredJsons.push(file);
                 if (this.verbose) {
                     await this.logInfo(`Ignoring ${this.removeGitRootPrefix(filename)} because it is .gitignored.`);
@@ -2939,7 +3379,10 @@ class GitMerger {
      */
     async saveAndCommitJsonFile(file, content) {
         const formatted = await this.formatter(JSON.stringify(content), file);
-        fs.writeFileSync(path_1.default.resolve(this.gitRoot, file), formatted);
+        const absolute = path_1.default.resolve(this.gitRoot, file);
+        // A file only live has may sit in a folder main does not have yet.
+        fs.mkdirSync(path_1.default.dirname(absolute), { recursive: true });
+        fs.writeFileSync(absolute, formatted);
         await this.git.add(file);
     }
     /**
@@ -2969,6 +3412,16 @@ class GitMerger {
      * @param file
      */
     async mergeJsonFile(file) {
+        if (this.baselineIndex) {
+            return this.mergeJsonFileWithBaseline(file);
+        }
+        return this.mergeJsonFileLegacy(file);
+    }
+    /**
+     * Merge a JSON file without a baseline: the base is the newest of the last
+     * merge commit on `main` and the last deploy (1.0.x behaviour).
+     */
+    async mergeJsonFileLegacy(file) {
         // Get the file content from the "main" branch
         const { content: ours, exists: oursExists } = await this.getFileContentFromCommit(file, this.mainBranch);
         // Get the file content from the "live-mirror" branch
@@ -3040,6 +3493,7 @@ class GitMerger {
         if (exists) {
             base = result.content;
         }
+        this.baseSources.set(file, `commit ${ancestorCommit} (legacy)`);
         // Skip identical files
         if (JSON.stringify(ours) === JSON.stringify(theirs)) {
             return {
@@ -3047,25 +3501,725 @@ class GitMerger {
                 isMerged: false,
             };
         }
-        // Merge the files. `Merger` changes `ours` in place, so keep a copy of
-        // main's version for the locale safety net.
+        return this.mergeContents(file, base, ours, theirs, isArray);
+    }
+    /**
+     * Run the 3-way merge for a file and write the result, if it changes
+     * anything. `Merger` changes `ours` in place, so main's version is copied
+     * first: to skip writes the merge does not change (a formatting-only write
+     * would make the file look merged), and for the locale safety net.
+     */
+    async mergeContents(file, base, ours, theirs, isArray) {
         await this.logInfo(`Merging ${file}...`);
         const emptyValue = isArray ? [] : {};
         const oursBeforeMerge = JSON.parse(JSON.stringify(ours || emptyValue));
+        const snapshot = JSON.stringify(oursBeforeMerge);
+        // `Merger` puts live's sub-objects into the result by reference, and the
+        // locale safety net then changes the result: merge copies, so the
+        // caller's base and live content (stored in the baseline) stay intact.
         const merger = new Merger_1.Merger({
-            ancestor: base,
+            ancestor: JSON.parse(JSON.stringify(base ?? emptyValue)),
             ours: ours || emptyValue,
-            theirs: theirs || emptyValue,
+            theirs: JSON.parse(JSON.stringify(theirs || emptyValue)),
             preferred: this.preferred,
             filename: file,
         });
         const merged = merger.merge();
-        await this.keepLocaleKeysDroppedByLive(file, merged, oursBeforeMerge);
+        const restored = await this.keepLocaleKeysDroppedByLive(file, merged, oursBeforeMerge);
+        // A key the safety net put back was not deleted: do not report it as an
+        // edit/delete outcome (or as anything below it).
+        const isRestored = (key) => {
+            const dotted = key.join('.');
+            return restored.some((restoredKey) => dotted === restoredKey || dotted.startsWith(`${restoredKey}.`));
+        };
+        await this.reportResolutions(file, merger.resolutions.filter((r) => !isRestored(r.path)));
+        if (JSON.stringify(merged) === snapshot) {
+            await this.logInfo(`${file}: the merge does not change "${this.mainBranch}"; not rewriting it.`);
+            return { hasConflict: merger.hasConflicts(), isMerged: false };
+        }
         await this.saveAndCommitJsonFile(file, merged);
         return {
             hasConflict: merger.hasConflicts(),
             isMerged: true,
         };
+    }
+    /**
+     * Log, and keep for the commit message, the keys both sides changed.
+     */
+    async reportResolutions(file, resolutions) {
+        if (resolutions.length === 0)
+            return;
+        this.resolvedConflicts.set(file, resolutions);
+        await this.logWarning(`${file}: ${resolutions.length} key(s) changed on both sides:\n${resolutions
+            .map((r) => `  - ${this.describeResolution(r)}`)
+            .join('\n')}`);
+    }
+    describeResolution(r) {
+        const key = r.path.join('.') || '<root>';
+        if (r.kind === 'conflict') {
+            return `${key}: main ${(0, seed_1.preview)(r.ours, 60)}, live ${(0, seed_1.preview)(r.theirs, 60)} -> kept ${r.resolution === 'theirs' ? 'live' : 'main'} (preferred: ${this.preferred})`;
+        }
+        if (r.theirs === undefined) {
+            return `${key}: edited on main, deleted on live -> ${r.resolution === 'theirs' ? 'deleted' : "main's edit kept"}`;
+        }
+        return `${key}: deleted on main, edited on live -> stays deleted`;
+    }
+    /**
+     * Merge a JSON file using the live-mirror baseline as the merge base
+     * (or a verified deploy that is newer than the baseline entry).
+     */
+    async mergeJsonFileWithBaseline(file) {
+        const noChange = { hasConflict: false, isMerged: false };
+        const source = this.lastSourceCommit;
+        const liveRef = source || this.maybeGetOriginPrefix() + this.liveMirrorBranch;
+        const entry = this.baselineIndex.paths[file];
+        let ours;
+        let theirs;
+        try {
+            ours = await this.readJsonStrict(file, this.mainBranch);
+            theirs = await this.readJsonStrict(file, liveRef);
+        }
+        catch (error) {
+            this.baselineProblems.push(error.message);
+            return noChange;
+        }
+        if (!source) {
+            this.baselineProblems.push(`${file}: the live-mirror commit is unknown; run the merge through run().`);
+            return noChange;
+        }
+        const isArray = Array.isArray(ours.exists ? ours.content : theirs.content);
+        // The file was deleted on live.
+        if (ours.exists && !theirs.exists) {
+            if (entry?.state === 'accepted') {
+                await this.logWarning(`${file} no longer exists on "${this.liveMirrorBranch}"; "${this.mainBranch}" keeps it (whole-file deletions are not merged). Baseline: absent.`);
+                this.queueBaseline(file, { source, state: 'absent' });
+            }
+            else {
+                await this.logInfo(`${file} exists on "${this.mainBranch}" only. Skipping.`);
+            }
+            return noChange;
+        }
+        // The file exists on live only.
+        if (!ours.exists && theirs.exists) {
+            if (!this.createNewFiles) {
+                await this.logWarning(`The file ${file} exists in the "${this.liveMirrorBranch}" branch but not in the "${this.mainBranch}" branch. Skipping because "createNewFiles" flag is false.`);
+                return noChange;
+            }
+            // Main deleted a version it had accepted or deployed: keep it deleted.
+            const knownVersions = [];
+            try {
+                if (entry?.state === 'accepted') {
+                    knownVersions.push(await this.readBaselineContent(file));
+                }
+                const deploy = await this.findDeployBase(file, entry?.source ?? null);
+                if (deploy?.verified)
+                    knownVersions.push(deploy.content);
+            }
+            catch (error) {
+                if (!(error instanceof baseline_1.BaselineError))
+                    throw error;
+                this.baselineProblems.push(error.message);
+                return noChange;
+            }
+            if (knownVersions.some((known) => (0, baseline_1.sameJson)(known, theirs.content))) {
+                await this.logInfo(`${file} was accepted or deployed, then deleted on "${this.mainBranch}"; not recreating it.`);
+                return noChange;
+            }
+            if (knownVersions.length > 0) {
+                await this.logWarning(`${file}: deleted on "${this.mainBranch}" after it was accepted or deployed, then edited on "${this.liveMirrorBranch}".`);
+            }
+            await this.logWarning(`The file ${file} exists in the "${this.liveMirrorBranch}" branch but not in the "${this.mainBranch}" branch. Saving it in the "${this.mainBranch}" branch, because "createNewFiles" flag is true.`);
+            await this.saveAndCommitJsonFile(file, theirs.content);
+            this.queueBaseline(file, { source, state: 'accepted' }, theirs.content);
+            return { hasConflict: false, isMerged: true };
+        }
+        if (!ours.exists && !theirs.exists) {
+            return noChange;
+        }
+        // Both sides have the same content and no accepted version yet (a path
+        // created after the seed, then deployed): main has it, so it accepted it.
+        if (entry?.state !== 'accepted' &&
+            !this.ancestorIdentifier &&
+            (0, baseline_1.sameJson)(ours.content, theirs.content)) {
+            this.baseSources.set(file, 'none needed: identical on both sides');
+            this.queueBaseline(file, { source, state: 'accepted' }, theirs.content);
+            return noChange;
+        }
+        // Both sides have the file: find the merge base, and the version the
+        // baseline holds (what acceptance compares live with).
+        let base;
+        let stored = undefined;
+        try {
+            base = await this.resolveBase(file, entry, isArray);
+            if (entry?.state === 'accepted') {
+                stored = await this.readBaselineContent(file);
+            }
+        }
+        catch (error) {
+            if (error instanceof baseline_1.BaselineError) {
+                this.baselineProblems.push(error.message);
+                return noChange;
+            }
+            await this.logError(`Could not find the base (ancestor commit) for ${file}: ${error}`);
+            return { hasConflict: true, isMerged: false };
+        }
+        if (!base) {
+            await this.logError(`The file ${file} exists in both branches but we could not find the base (ancestor commit). Please do the merge manually.`);
+            return { hasConflict: true, isMerged: false };
+        }
+        this.baseSources.set(file, base.description);
+        await this.logInfo(`Base for ${file}: ${base.description}`);
+        // Acceptance (rule 2): record live's version whenever it differs from
+        // the stored one, deploys included, so the baseline stands on its own.
+        const liveChanged = entry?.state !== 'accepted' || !(0, baseline_1.sameJson)(theirs.content, stored);
+        let result = noChange;
+        if (!(0, baseline_1.sameJson)(ours.content, theirs.content)) {
+            result = await this.mergeContents(file, base.content, ours.content, theirs.content, isArray);
+        }
+        if (!result.hasConflict && liveChanged) {
+            this.queueBaseline(file, { source, state: 'accepted' }, theirs.content);
+        }
+        return result;
+    }
+    /**
+     * The merge base for a path both sides have, in order of priority:
+     * 1. the `ancestorIdentifier` hook;
+     * 2. the newest deploy that changed the path after the accepted version,
+     *    when its provenance is verified;
+     * 3. the accepted live content the baseline holds;
+     * 4. without an accepted version (no entry, or `absent`): the newest
+     *    verified deploy that wrote the path.
+     * When none applies, or the newest deploy after the accepted version
+     * cannot be verified, the base is unknown: strict mode stops, and
+     * otherwise the legacy base is used for that path.
+     */
+    async resolveBase(file, entry, isArray) {
+        const empty = isArray ? [] : {};
+        if (this.ancestorIdentifier) {
+            const commit = await this.ancestorIdentifier(file, this, {
+                existsInMain: true,
+                existsInLiveMirror: true,
+            });
+            if (!commit)
+                return null;
+            const { exists, content } = await this.getFileContentFromCommit(file, commit);
+            return {
+                content: exists ? content : empty,
+                description: `commit ${commit} (ancestorIdentifier)`,
+            };
+        }
+        if (!entry || entry.state === 'absent') {
+            // No sync accepted a live version of this path that still exists, so
+            // main's own deployed version is the last one it accepted. Without a
+            // verified deploy the base is unknown: an empty base would turn main's
+            // later edits into conflicts that `preferred: theirs` reverts.
+            const what = entry
+                ? `the baseline records ${file} as absent on live at ${entry.source}`
+                : `${file} has no baseline entry`;
+            const deploy = await this.findDeployBase(file, entry?.source ?? null);
+            if (deploy?.verified) {
+                return {
+                    content: deploy.content,
+                    description: `verified deploy ${deploy.hash} (Main-Source-Commit ${deploy.mainSource}); ${what}`,
+                };
+            }
+            if (this.requireBaseline) {
+                throw new baseline_1.BaselineError(deploy
+                    ? `${what}, and deploy ${deploy.hash}, the last one that changed it, has no verifiable provenance (requireBaseline is on).`
+                    : `${what}, and no verified deploy wrote it (requireBaseline is on).`);
+            }
+            return this.legacyBase(file, empty, what);
+        }
+        const deploy = await this.findDeployBase(file, entry.source);
+        if (deploy?.verified) {
+            return {
+                content: deploy.content,
+                description: `verified deploy ${deploy.hash} (Main-Source-Commit ${deploy.mainSource}), newer than the baseline (${entry.state} at ${entry.source})`,
+            };
+        }
+        if (deploy) {
+            // A deploy wrote the path after the accepted version, but nothing proves
+            // what it wrote: the baseline is stale and the right base is unknown.
+            const reason = `deploy ${deploy.hash} changed ${file} after the baseline (${entry.source}) without verifiable provenance (Main-Source-Commit and Deployed-Paths trailers, content identical to that main commit)`;
+            if (this.requireBaseline) {
+                throw new baseline_1.BaselineError(`${reason}; the merge base is unknown.`);
+            }
+            await this.logWarning(`${reason}; using the legacy merge base for it.`);
+            return this.legacyBase(file, empty, `unverified deploy ${deploy.hash} after the baseline`);
+        }
+        return {
+            content: await this.readBaselineContent(file),
+            description: `baseline: live ${entry.source} accepted`,
+        };
+    }
+    /** The 1.0.x merge base for a path, used only outside strict mode. */
+    async legacyBase(file, empty, why) {
+        const commit = await this.getAncestorCommit(file, {
+            existsInMain: true,
+            existsInLiveMirror: true,
+        });
+        if (!commit)
+            return null;
+        const { exists, content } = await this.getFileContentFromCommit(file, commit);
+        return {
+            content: exists ? content : empty,
+            description: `commit ${commit} (legacy: ${why})`,
+        };
+    }
+    /**
+     * The newest deploy on live-mirror that changed the path after the
+     * baseline entry's source (at any time, when `source` is null), and whether
+     * its provenance is verified for the path:
+     * - its message matches `liveDeployCommitPattern`;
+     * - its `Main-Source-Commit:` trailer names an ancestor of `main`;
+     * - its `Deployed-Paths:` trailer covers the path;
+     * - its blob for the path equals that main commit's blob, which rules out
+     *   deploy-time transformations.
+     * Candidates are ordered by live-mirror ancestry, not by date. An older
+     * verified deploy is never used past a newer one that cannot be verified.
+     */
+    async findDeployBase(file, source) {
+        const touching = (await this.getDeployCandidates()).filter((c) => c.files.includes(file));
+        if (touching.length === 0)
+            return null;
+        if (source !== null && !(await this.commitExists(source))) {
+            throw new baseline_1.BaselineError(`${file}: the baseline source ${source} is not in the repository, so it cannot be ordered against deploy ${touching[0].hash}, which changed this path. Reseed the baseline.`);
+        }
+        for (const candidate of touching) {
+            if (source !== null) {
+                if (candidate.hash === source ||
+                    (await this.isAncestor(candidate.hash, source))) {
+                    // Older than the accepted version; so is every later candidate.
+                    return null;
+                }
+                if (!(await this.isAncestor(source, candidate.hash))) {
+                    continue; // On a diverged line: cannot be ordered.
+                }
+            }
+            if (!(await this.isVerifiedDeploy(candidate, file))) {
+                return { verified: false, hash: candidate.hash };
+            }
+            const raw = await this.git.show([`${candidate.hash}:${file}`]);
+            return {
+                verified: true,
+                hash: candidate.hash,
+                mainSource: candidate.mainSource,
+                content: JSON5.parse(raw),
+            };
+        }
+        return null;
+    }
+    async isVerifiedDeploy(candidate, file) {
+        if (!candidate.mainSource || !(0, baseline_1.deployCovers)(candidate.paths, file)) {
+            await this.logInfo(`Deploy ${candidate.hash} is not verified for ${file}: it lacks a Main-Source-Commit trailer, or its Deployed-Paths trailers do not list the path.`);
+            return false;
+        }
+        if (!(await this.isAncestor(candidate.mainSource, this.mainHead))) {
+            if (this.verbose) {
+                await this.logInfo(`Deploy ${candidate.hash} is not verified: Main-Source-Commit ${candidate.mainSource} is not on "${this.mainBranch}".`);
+            }
+            return false;
+        }
+        const deployed = await this.blobAt(candidate.hash, file);
+        const fromMain = await this.blobAt(candidate.mainSource, file);
+        if (!deployed || deployed !== fromMain) {
+            await this.logInfo(`Deploy ${candidate.hash} is not used for ${file}: its content differs from Main-Source-Commit ${candidate.mainSource} (transformed at deploy time, or not deployed).`);
+            return false;
+        }
+        return true;
+    }
+    /**
+     * Deploy commits on live-mirror, newest first (topological order), with
+     * the files each one changed. A deploy is a commit whose message matches
+     * `liveDeployCommitPattern`, with or without provenance trailers; with no
+     * pattern, any commit carrying a `Main-Source-Commit:` trailer.
+     */
+    async getDeployCandidates() {
+        if (this.deployCandidates)
+            return this.deployCandidates;
+        const liveRef = this.lastSourceCommit ||
+            this.maybeGetOriginPrefix() + this.liveMirrorBranch;
+        const history = await this.git.raw([
+            'log',
+            '--topo-order',
+            '--full-history',
+            '--no-renames',
+            '--format=%x01%H%x00%B%x00',
+            '--name-only',
+            liveRef,
+        ]);
+        const candidates = [];
+        for (const record of history.split('\x01')) {
+            const [hash, body, names] = record.split('\0');
+            if (!hash || body === undefined)
+                continue;
+            const { mainSource, paths } = (0, baseline_1.parseDeployTrailers)(body);
+            const isDeploy = this.liveDeployCommitPattern
+                ? this.liveDeployCommitPattern.test(body)
+                : mainSource !== null;
+            if (!isDeploy)
+                continue;
+            candidates.push({
+                hash: hash.trim(),
+                mainSource,
+                paths,
+                files: (names || '')
+                    .split('\n')
+                    .map((name) => name.trim())
+                    .filter(Boolean),
+            });
+        }
+        this.deployCandidates = candidates;
+        return candidates;
+    }
+    /** Cache a git lookup for the duration of a run. */
+    cached(key, lookup) {
+        if (!this.gitCache.has(key))
+            this.gitCache.set(key, lookup());
+        return this.gitCache.get(key);
+    }
+    /**
+     * Whether `ancestor` is an ancestor of (or equal to) `descendant`.
+     * `merge-base --is-ancestor` is not used: it answers through its exit code
+     * alone, and simple-git does not reject an exit code of 1 with no stderr.
+     */
+    isAncestor(ancestor, descendant) {
+        return this.cached(`ancestor:${ancestor}:${descendant}`, async () => {
+            const full = await this.resolveCommit(ancestor);
+            if (!full || !(await this.resolveCommit(descendant)))
+                return false;
+            try {
+                const base = (await this.git.raw(['merge-base', full, descendant])).trim();
+                return base === full;
+            }
+            catch {
+                return false;
+            }
+        });
+    }
+    /** The full hash of a commit, or null when it is not in the repository. */
+    resolveCommit(commit) {
+        return this.cached(`commit:${commit}`, async () => {
+            try {
+                const hash = (await this.git.raw([
+                    'rev-parse',
+                    '--verify',
+                    '-q',
+                    `${commit}^{commit}`,
+                ])).trim();
+                return hash || null;
+            }
+            catch {
+                return null;
+            }
+        });
+    }
+    async commitExists(commit) {
+        return (await this.resolveCommit(commit)) !== null;
+    }
+    blobAt(commit, file) {
+        return this.cached(`blob:${commit}:${file}`, async () => {
+            try {
+                return (await this.git.raw([
+                    'rev-parse',
+                    '--verify',
+                    '-q',
+                    `${commit}:${file}`,
+                ])).trim();
+            }
+            catch {
+                return null;
+            }
+        });
+    }
+    /**
+     * Read a JSON file from a commit. A file that exists but does not parse is
+     * an error, not an absent file.
+     */
+    async readJsonStrict(file, ref) {
+        if (!(await this.blobAt(ref, file))) {
+            return { exists: false, content: null };
+        }
+        const raw = await this.git.show([`${ref}:${file}`]);
+        try {
+            return { exists: true, content: JSON5.parse(raw) };
+        }
+        catch (error) {
+            throw new baseline_1.BaselineError(`${file} on ${ref} is not readable JSON (${error}); stopping rather than treating it as absent.`);
+        }
+    }
+    /** The accepted live content the baseline holds for a path. */
+    async readBaselineContent(file) {
+        const stored = (0, baseline_1.baselineContentPath)(file);
+        if (!(await this.blobAt(this.mainHead || this.mainBranch, stored))) {
+            throw new baseline_1.BaselineError(`${baseline_1.BASELINE_INDEX} accepts ${file}, but ${stored} is missing.`);
+        }
+        const raw = await this.git.show([
+            `${this.mainHead || this.mainBranch}:${stored}`,
+        ]);
+        try {
+            return JSON.parse(raw);
+        }
+        catch (error) {
+            throw new baseline_1.BaselineError(`${stored} is not valid JSON: ${error}`);
+        }
+    }
+    /**
+     * Load the baseline from `main`. Throws `BaselineError` when it is corrupt,
+     * or missing while `requireBaseline` is on.
+     */
+    async loadBaseline() {
+        this.baselineIndex = null;
+        const ref = this.mainHead || this.mainBranch;
+        if (!(await this.fileExistsInCommit(baseline_1.BASELINE_INDEX, ref))) {
+            if (this.requireBaseline) {
+                throw new baseline_1.BaselineError(`requireBaseline is on, but ${baseline_1.BASELINE_INDEX} is missing on "${this.mainBranch}". Seed the baseline first (json-merge-shopify seed); nothing was merged.`);
+            }
+            if (this.verbose) {
+                await this.logInfo(`No ${baseline_1.BASELINE_INDEX} on "${this.mainBranch}": using the legacy merge base.`);
+            }
+            return null;
+        }
+        const index = (0, baseline_1.parseBaselineIndex)(await this.git.show([`${ref}:${baseline_1.BASELINE_INDEX}`]));
+        this.baselineIndex = index;
+        this.guardHead = true;
+        await this.logInfo(`Using the live-mirror baseline (${Object.keys(index.paths).length} path(s)).`);
+        return index;
+    }
+    /**
+     * Seed, step 1: list every semantic difference between `main` and live,
+     * file by file and key by key, for a person to decide. Changes nothing
+     * (apart from refreshing the local live-mirror branch, as `run()` does).
+     * Like `run()`, it refuses a work tree with any change, untracked files
+     * included: keep a decisions file outside the repository, or commit it.
+     */
+    async planSeed() {
+        const status = await this.git.status();
+        if (status.files.length > 0) {
+            throw new Error('You have uncommitted changes. Please commit them first.');
+        }
+        await this.pullLiveMirrorBranch();
+        const liveHead = (await this.git.revparse([this.liveMirrorBranch])).trim();
+        const { valid } = await this.getAllJsons();
+        await this.git.checkout(this.mainBranch);
+        const mainHead = (await this.git.revparse([this.mainBranch])).trim();
+        const files = [];
+        const differences = [];
+        for (const file of [...valid].sort()) {
+            const main = await this.readJsonStrict(file, mainHead);
+            const live = await this.readJsonStrict(file, liveHead);
+            if (!main.exists && !live.exists)
+                continue;
+            files.push({ file, onMain: main.exists, onLive: live.exists });
+            differences.push(...(0, seed_1.semanticDifferences)(file, main, live));
+        }
+        if (files.length === 0) {
+            // Never record an empty baseline: it would make every path "new".
+            throw new Error(`No theme JSON files match jsonPaths (${this.jsonPaths.join(', ')}) on "${this.mainBranch}" or live; nothing to seed.`);
+        }
+        return { mainHead, liveHead, files, differences };
+    }
+    /**
+     * Seed, step 2: apply reviewed decisions. Every difference needs a `keep`
+     * (main's work) or `take` (live's change) decision, made against the same
+     * values. Applies the `take` decisions to `main`, records the baseline as
+     * live's current content for every path, writes the decisions record, and
+     * stages it all, so one commit holds the decisions and the baseline.
+     * Commits when `createCommit` is on; otherwise `commit()` does.
+     */
+    async applySeed(decisionsFile) {
+        this.resetRunState();
+        const reviewed = typeof decisionsFile === 'string'
+            ? JSON.parse(decisionsFile)
+            : decisionsFile;
+        const plan = await this.planSeed();
+        const decisions = (0, seed_1.resolveSeedDecisions)(plan, reviewed);
+        this.mainHead = plan.mainHead;
+        this.lastSourceCommit = plan.liveHead;
+        const taken = [];
+        const kept = [];
+        for (const d of plan.differences) {
+            (decisions.get(d.fingerprint) === 'take' ? taken : kept).push(d);
+        }
+        // 1. Main's theme files, with the "take" decisions applied. Everything
+        // is computed and checked before anything is written.
+        const files = [];
+        const inconsistencies = [];
+        for (const { file, onMain, onLive } of plan.files) {
+            const main = onMain
+                ? (await this.readJsonStrict(file, plan.mainHead)).content
+                : undefined;
+            const live = onLive
+                ? (await this.readJsonStrict(file, plan.liveHead)).content
+                : undefined;
+            const takenHere = taken.filter((d) => d.file === file);
+            const content = takenHere.length > 0 ? (0, seed_1.applyTakeDecisions)(main, live, takenHere) : main;
+            if (takenHere.length > 0) {
+                inconsistencies.push(...(0, seed_1.findMissingOrderIds)(content).map((issue) => `${file}: ${issue}`));
+            }
+            files.push({ file, onMain, onLive, main, live, content, takenHere });
+        }
+        if (inconsistencies.length > 0) {
+            throw new Error(`The seed decisions would leave IDs in order / block_order without their section or block; decide them together:\n- ${inconsistencies.join('\n- ')}`);
+        }
+        const index = (0, baseline_1.emptyIndex)();
+        for (const { file, onMain, onLive, main, live, content, takenHere, } of files) {
+            if (takenHere.length > 0) {
+                if (content === undefined) {
+                    await this.git.raw(['rm', '-q', '--', file]);
+                }
+                else if (!(0, baseline_1.sameJson)(content, main) || !onMain) {
+                    await this.saveAndCommitJsonFile(file, content);
+                }
+            }
+            // 2. The baseline: live's current content for every path.
+            index.paths[file] = {
+                source: plan.liveHead,
+                state: onLive ? 'accepted' : 'absent',
+            };
+            const stored = path_1.default.resolve(this.gitRoot, (0, baseline_1.baselineContentPath)(file));
+            if (onLive) {
+                fs.mkdirSync(path_1.default.dirname(stored), { recursive: true });
+                fs.writeFileSync(stored, (0, baseline_1.canonicalJson)(live));
+            }
+            else if (fs.existsSync(stored)) {
+                fs.rmSync(stored);
+            }
+        }
+        // Content files of paths that no longer exist anywhere.
+        const previous = await this.git.raw(['ls-files', '--', `${baseline_1.BASELINE_DIR}/`]);
+        for (const stored of previous.split('\n').filter(Boolean)) {
+            if (stored === baseline_1.BASELINE_INDEX || stored === baseline_1.BASELINE_SEED_RECORD) {
+                continue;
+            }
+            const file = stored.slice(baseline_1.BASELINE_DIR.length + 1);
+            if (index.paths[file]?.state !== 'accepted') {
+                const absolute = path_1.default.resolve(this.gitRoot, stored);
+                if (fs.existsSync(absolute))
+                    fs.rmSync(absolute);
+            }
+        }
+        fs.mkdirSync(path_1.default.resolve(this.gitRoot, baseline_1.BASELINE_DIR), {
+            recursive: true,
+        });
+        fs.writeFileSync(path_1.default.resolve(this.gitRoot, baseline_1.BASELINE_INDEX), (0, baseline_1.serializeBaselineIndex)(index));
+        // 3. The decisions record.
+        const record = {
+            version: 1,
+            main: plan.mainHead,
+            live: plan.liveHead,
+            decisions: plan.differences.map((d) => ({
+                file: d.file,
+                keyPath: d.keyPath,
+                change: d.change,
+                main: (0, seed_1.preview)(d.main, 200),
+                live: (0, seed_1.preview)(d.live, 200),
+                fingerprint: d.fingerprint,
+                decision: decisions.get(d.fingerprint),
+            })),
+        };
+        fs.writeFileSync(path_1.default.resolve(this.gitRoot, baseline_1.BASELINE_SEED_RECORD), (0, baseline_1.canonicalJson)(record));
+        await this.git.raw(['add', '-A', '--', baseline_1.BASELINE_DIR]);
+        const changedFiles = await this.getStagedFiles();
+        this.lastMergedFiles = changedFiles;
+        this.guardHead = true;
+        this.lastRunFailed = false;
+        this.pendingSeedMessage = this.buildSeedMessage(plan, taken, kept);
+        let hasCommitted = false;
+        if (this.createCommit && changedFiles.length > 0) {
+            hasCommitted = await this.commit();
+        }
+        await this.logSuccess(`Seeded the baseline from live ${plan.liveHead}: ${taken.length} change(s) taken from live, ${kept.length} kept from "${this.mainBranch}".`);
+        return {
+            hasCommitted,
+            changedFiles,
+            mergedFiles: changedFiles.filter((file) => !(0, baseline_1.isBaselinePath)(file)),
+            taken,
+            kept,
+            mainHead: plan.mainHead,
+            liveHead: plan.liveHead,
+        };
+    }
+    /**
+     * The seed commit message. It never names the live-mirror branch: older
+     * library versions take any `main` commit whose message matches the branch
+     * name as a merge base.
+     */
+    buildSeedMessage(plan, taken, kept) {
+        const lines = (label, list) => list.map((d) => `- ${label}: ${d.file}: ${d.keyPath}`);
+        const decided = [
+            ...lines('take (live)', taken),
+            ...lines('keep (main)', kept),
+        ];
+        const limit = 200;
+        const shown = decided.slice(0, limit);
+        if (decided.length > limit) {
+            shown.push(`- and ${decided.length - limit} more (see seed.json)`);
+        }
+        return [
+            '[SEED] Record the Shopify JSON merge baseline',
+            `The baseline holds every theme JSON path as it is on the live theme at ${plan.liveHead}. ` +
+                `${plan.differences.length} difference(s) between "${this.mainBranch}" and the live theme were decided: ` +
+                `${taken.length} taken from live, ${kept.length} kept from "${this.mainBranch}". ` +
+                'The decisions are recorded in seed.json in the baseline folder.',
+            ...(shown.length ? [shown.join('\n')] : []),
+            `Shopify-Source-Commit: ${plan.liveHead}`,
+        ].join('\n\n');
+    }
+    /** Record that `main` accepted live's version of a path in this run. */
+    queueBaseline(file, entry, content) {
+        this.baselineUpdates.set(file, { entry, content });
+    }
+    /**
+     * Write the queued baseline updates into the working tree and stage them,
+     * so they are committed together with the merged JSON. Writes nothing when
+     * no entry changes.
+     */
+    async writeBaseline() {
+        if (!this.baselineIndex || this.baselineUpdates.size === 0)
+            return;
+        const index = {
+            version: this.baselineIndex.version,
+            paths: { ...this.baselineIndex.paths },
+        };
+        const updated = [];
+        for (const [file, { entry, content }] of this.baselineUpdates) {
+            const stored = (0, baseline_1.baselineContentPath)(file);
+            const absolute = path_1.default.resolve(this.gitRoot, stored);
+            const previous = index.paths[file];
+            let changed = !previous ||
+                previous.source !== entry.source ||
+                previous.state !== entry.state;
+            if (entry.state === 'accepted') {
+                const text = (0, baseline_1.canonicalJson)(content);
+                const current = fs.existsSync(absolute)
+                    ? fs.readFileSync(absolute, 'utf8')
+                    : null;
+                if (current !== text) {
+                    fs.mkdirSync(path_1.default.dirname(absolute), { recursive: true });
+                    fs.writeFileSync(absolute, text);
+                    await this.git.add(stored);
+                    changed = true;
+                }
+            }
+            else if (fs.existsSync(absolute)) {
+                await this.git.raw(['rm', '-q', '--', stored]);
+                changed = true;
+            }
+            index.paths[file] = entry;
+            if (changed)
+                updated.push(file);
+        }
+        const indexPath = path_1.default.resolve(this.gitRoot, baseline_1.BASELINE_INDEX);
+        const text = (0, baseline_1.serializeBaselineIndex)(index);
+        if (fs.readFileSync(indexPath, 'utf8') !== text) {
+            fs.writeFileSync(indexPath, text);
+            await this.git.add(baseline_1.BASELINE_INDEX);
+        }
+        this.baselineUpdated = updated.sort();
+        if (updated.length > 0) {
+            await this.logInfo(`Baseline: "${this.mainBranch}" accepted live ${this.lastSourceCommit} for ${updated.join(', ')}.`);
+        }
     }
     /**
      * Locale safety net: live-mirror never deletes a translation key. For
@@ -3381,13 +4535,31 @@ class GitMerger {
      * additional steps before committing.
      */
     async commit() {
+        if (this.lastRunFailed) {
+            throw new Error('The last run did not complete (conflict, error or baseline problem); there is nothing to commit.');
+        }
         if (!Array.isArray(this.lastMergedFiles)) {
             throw new Error('No merged files found. Please run the merger first (via `run()`).');
         }
+        await this.assertHeadUnchanged();
         const message = await this.buildCommitMessage(this.lastMergedFiles);
         await this.logSuccess('Committing the changes');
         await this.git.commit(message);
+        this.pendingSeedMessage = null;
         return true;
+    }
+    /**
+     * With a baseline, the merged JSON and the baseline were computed against
+     * the `main` commit the run started from. Refuse to commit on top of
+     * anything else: rerun the merge instead.
+     */
+    async assertHeadUnchanged() {
+        if (!this.guardHead || !this.mainHead)
+            return;
+        const head = (await this.git.revparse(['HEAD'])).trim();
+        if (head !== this.mainHead) {
+            throw new Error(`"${this.mainBranch}" moved from ${this.mainHead} to ${head} since the merge was computed; nothing was committed. Run the merge again.`);
+        }
     }
     async getStagedFiles() {
         const staged = await this.git.diff(['--cached', '--name-only']);
@@ -3402,6 +4574,7 @@ class GitMerger {
     async maybeCreateCommit(mergedFiles = []) {
         const createCommit = this.createCommit;
         if (createCommit) {
+            await this.assertHeadUnchanged();
             const message = await this.buildCommitMessage(mergedFiles);
             await this.logSuccess('Committing the changes');
             await this.git.commit(message);
@@ -3433,15 +4606,89 @@ class GitMerger {
         }
         return `Kept translation keys that ${this.liveMirrorBranch} no longer has (allowLocaleDeletionsFromLive is off):\n${shown.join('\n')}`;
     }
+    /**
+     * Describe the keys both sides changed, for the given files.
+     */
+    describeResolvedConflicts(files) {
+        const conflicts = [];
+        const editDeletes = [];
+        for (const [file, resolutions] of this.resolvedConflicts) {
+            if (!files.includes(file))
+                continue;
+            for (const r of resolutions) {
+                (r.kind === 'conflict' ? conflicts : editDeletes).push(`- ${file}: ${this.describeResolution(r)}`);
+            }
+        }
+        const limit = 200;
+        const section = (title, lines) => {
+            if (lines.length === 0)
+                return '';
+            const shown = lines.slice(0, limit);
+            if (lines.length > limit) {
+                shown.push(`- and ${lines.length - limit} more (see the run log)`);
+            }
+            return `${title}\n${shown.join('\n')}`;
+        };
+        return [
+            section(`Conflicts resolved by preferred: ${this.preferred} (changed on both sides):`, conflicts),
+            section('Edited on one side, deleted on the other:', editDeletes),
+        ]
+            .filter(Boolean)
+            .join('\n\n');
+    }
+    /**
+     * The theme paths a commit is about: its theme files, plus the paths
+     * whose baseline entry it advances.
+     */
+    commitPaths(files) {
+        const themeFiles = files.filter((file) => !(0, baseline_1.isBaselinePath)(file));
+        const fromStaged = files
+            .filter((file) => (0, baseline_1.isBaselinePath)(file) &&
+            file !== baseline_1.BASELINE_INDEX &&
+            file !== baseline_1.BASELINE_SEED_RECORD)
+            .map((file) => file.slice(baseline_1.BASELINE_DIR.length + 1));
+        const baselinePaths = Array.from(new Set([...fromStaged, ...this.baselineUpdated])).sort();
+        return { themeFiles, baselinePaths };
+    }
     async buildCommitMessage(mergedFiles) {
+        if (this.pendingSeedMessage)
+            return this.pendingSeedMessage;
+        const { themeFiles, baselinePaths } = this.commitPaths(mergedFiles);
+        const livePaths = Array.from(new Set([...themeFiles, ...baselinePaths]));
+        const filesLabel = themeFiles.length > 0
+            ? themeFiles.join(', ')
+            : baselinePaths.length > 0
+                ? `baseline only (${baselinePaths.join(', ')})`
+                : '';
         let message = this.commitMessage
             .replace('#liveMirror#', this.liveMirrorBranch)
-            .replace('#files#', mergedFiles.join(', '));
-        const keptKeys = this.describeRestoredLocaleKeys(mergedFiles);
-        if (keptKeys)
-            message = `${message.trimEnd()}\n\n${keptKeys}`;
-        if (!this.lastSourceCommit || mergedFiles.length === 0)
+            .replace('#files#', filesLabel);
+        const sections = [
+            this.describeRestoredLocaleKeys(livePaths),
+            this.describeResolvedConflicts(livePaths),
+            baselinePaths.length > 0 && this.lastSourceCommit
+                ? `Baseline: updated to live ${this.lastSourceCommit} for ${baselinePaths.join(', ')}.`
+                : '',
+        ].filter(Boolean);
+        if (sections.length) {
+            message = [message.trimEnd(), ...sections].join('\n\n');
+        }
+        if (!this.lastSourceCommit || livePaths.length === 0)
             return message;
+        // Always record the live-mirror commit this sync read: the next run's
+        // attribution starts from it.
+        const attribution = await this.getAttribution(livePaths);
+        return `${message.trimEnd()}${attribution ? `\n\n${attribution}` : ''}\n\nShopify-Source-Commit: ${this.lastSourceCommit}`;
+    }
+    /**
+     * The shops and editors of the live-mirror commits merged since the last
+     * sync, for the given paths. Empty when there are none or they cannot be
+     * read.
+     */
+    async getAttribution(mergedFiles) {
+        if (!this.lastSourceCommit)
+            return '';
+        const message = '';
         try {
             const previousMessage = await this.git.raw([
                 'log',
@@ -3459,15 +4706,9 @@ class GitMerger {
                     await this.logWarning('Invalid Shopify source commit marker; omitting attribution.');
                     return message;
                 }
-                try {
-                    await this.git.raw([
-                        'merge-base',
-                        '--is-ancestor',
-                        marker[1],
-                        this.lastSourceCommit,
-                    ]);
-                }
-                catch {
+                // Not `merge-base --is-ancestor`: simple-git resolves its "no" (exit
+                // code 1 without stderr), so a marker on another line looked valid.
+                if (!(await this.isAncestor(marker[1], this.lastSourceCommit))) {
                     await this.logWarning('Shopify source commit is no longer reachable; omitting attribution.');
                     return message;
                 }
@@ -3517,19 +4758,17 @@ class GitMerger {
                 const shop = body
                     .match(/^Committed from shop: ([^\r\n]+)\r?$/m)?.[1]
                     .trim();
-                const editor = body
-                    .match(/^Theme last edited by: ([^\r\n]+)\r?$/m)?.[1]
-                    .trim();
+                // Older Shopify commits say "Theme last edited by:", current ones
+                // "Changed by:".
+                const editor = (body.match(/^Theme last edited by: ([^\r\n]+)\r?$/m)?.[1] ??
+                    body.match(/^Changed by: ([^\r\n]+)\r?$/m)?.[1])?.trim();
                 if (!shop || !editor)
                     continue;
                 if (!editorsByShop.has(shop))
                     editorsByShop.set(shop, new Set());
                 editorsByShop.get(shop).add(editor);
             }
-            if (editorsByShop.size === 0)
-                return message;
-            const attribution = Array.from(editorsByShop, ([shop, editors]) => `Committed from shop: ${shop}\nTheme edited by: ${Array.from(editors).join(', ')}`).join('\n\n');
-            return `${message.trimEnd()}\n\n${attribution}\n\nShopify-Source-Commit: ${this.lastSourceCommit}`;
+            return Array.from(editorsByShop, ([shop, editors]) => `Committed from shop: ${shop}\nTheme edited by: ${Array.from(editors).join(', ')}`).join('\n\n');
         }
         catch (error) {
             await this.logWarning(`Could not read Shopify commit attribution: ${error}`);
@@ -3583,13 +4822,407 @@ exports["default"] = GitMerger;
 
 /***/ }),
 
+/***/ 4947:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+/**
+ * The live-mirror baseline: for each theme JSON path, the last version of the
+ * live theme that `main` accepted. It is the merge base of the next sync.
+ *
+ * Layout, inside the theme repository:
+ *
+ *     .github/live-mirror-baseline/index.json   path -> { source, state }
+ *     .github/live-mirror-baseline/<path>       accepted live content
+ *
+ * `source` is the live-mirror commit the accepted content was read from.
+ * `state` is `accepted` (the content file holds live's version) or `absent`
+ * (`main` accepted that the path does not exist on live).
+ *
+ * Content is stored, not blob ids, because blob ids do not survive a
+ * recreated live-mirror branch.
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.deployCovers = exports.emptyIndex = exports.sameJson = exports.canonicalJson = exports.baselineContentPath = exports.isBaselinePath = exports.BaselineError = exports.BASELINE_VERSION = exports.BASELINE_SEED_RECORD = exports.BASELINE_INDEX = exports.BASELINE_DIR = void 0;
+exports.parseBaselineIndex = parseBaselineIndex;
+exports.serializeBaselineIndex = serializeBaselineIndex;
+exports.parseDeployTrailers = parseDeployTrailers;
+exports.BASELINE_DIR = '.github/live-mirror-baseline';
+exports.BASELINE_INDEX = `${exports.BASELINE_DIR}/index.json`;
+exports.BASELINE_SEED_RECORD = `${exports.BASELINE_DIR}/seed.json`;
+exports.BASELINE_VERSION = 1;
+/** The baseline is missing, unreadable or inconsistent: stop and reconcile. */
+class BaselineError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'BaselineError';
+    }
+}
+exports.BaselineError = BaselineError;
+const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+/** Whether a repository path belongs to the baseline store itself. */
+const isBaselinePath = (file) => file.replace(/\\/g, '/').startsWith(`${exports.BASELINE_DIR}/`);
+exports.isBaselinePath = isBaselinePath;
+/** Where the accepted content of a theme path is stored. */
+const baselineContentPath = (file) => `${exports.BASELINE_DIR}/${file}`;
+exports.baselineContentPath = baselineContentPath;
+/**
+ * The stored form of JSON content: data only (no comments), two-space
+ * indentation, a final newline. Key order is kept, because the merger
+ * compares values with `JSON.stringify`.
+ */
+const canonicalJson = (value) => JSON.stringify(value, null, 2) + '\n';
+exports.canonicalJson = canonicalJson;
+/** Whether two JSON values serialize identically. */
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+exports.sameJson = sameJson;
+const isValidThemePath = (file) => file.length > 0 &&
+    !file.startsWith('/') &&
+    !file.includes('\\') &&
+    !file
+        .split('/')
+        .some((part) => part === '' || part === '.' || part === '..') &&
+    !(0, exports.isBaselinePath)(file) &&
+    file.endsWith('.json');
+const emptyIndex = () => ({
+    version: exports.BASELINE_VERSION,
+    paths: {},
+});
+exports.emptyIndex = emptyIndex;
+/** Parse and validate `index.json`. Throws `BaselineError` when corrupt. */
+function parseBaselineIndex(text) {
+    let data;
+    try {
+        data = JSON.parse(text);
+    }
+    catch (error) {
+        throw new BaselineError(`${exports.BASELINE_INDEX} is not valid JSON: ${error}`);
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new BaselineError(`${exports.BASELINE_INDEX} must hold a JSON object.`);
+    }
+    if (data.version !== exports.BASELINE_VERSION) {
+        throw new BaselineError(`${exports.BASELINE_INDEX} has version ${JSON.stringify(data.version)}; this library reads version ${exports.BASELINE_VERSION}.`);
+    }
+    if (!data.paths ||
+        typeof data.paths !== 'object' ||
+        Array.isArray(data.paths)) {
+        throw new BaselineError(`${exports.BASELINE_INDEX} must have a "paths" object.`);
+    }
+    const paths = {};
+    for (const [file, entry] of Object.entries(data.paths)) {
+        if (!isValidThemePath(file)) {
+            throw new BaselineError(`${exports.BASELINE_INDEX} lists an invalid path: ${JSON.stringify(file)}.`);
+        }
+        if (!entry ||
+            typeof entry !== 'object' ||
+            typeof entry.source !== 'string' ||
+            !SHA.test(entry.source) ||
+            (entry.state !== 'accepted' && entry.state !== 'absent')) {
+            throw new BaselineError(`${exports.BASELINE_INDEX} has an invalid entry for ${file}: ${JSON.stringify(entry)}.`);
+        }
+        paths[file] = { source: entry.source, state: entry.state };
+    }
+    return { version: exports.BASELINE_VERSION, paths };
+}
+/** Serialize `index.json` with sorted paths, so diffs stay small. */
+function serializeBaselineIndex(index) {
+    const paths = {};
+    for (const file of Object.keys(index.paths).sort()) {
+        const { source, state } = index.paths[file];
+        paths[file] = { source, state };
+    }
+    return (0, exports.canonicalJson)({ version: exports.BASELINE_VERSION, paths });
+}
+function parseDeployTrailers(message) {
+    const paragraphs = message
+        .replace(/\r\n/g, '\n')
+        .trim()
+        .split(/\n\s*\n/);
+    const trailerBlock = paragraphs[paragraphs.length - 1] || '';
+    const trailers = [];
+    for (const line of trailerBlock.split('\n')) {
+        const match = line.match(/^([A-Za-z0-9-]+):\s*(.*)$/);
+        if (match) {
+            trailers.push([match[1].toLowerCase(), match[2].trim()]);
+        }
+        else if (/^\s+\S/.test(line) && trailers.length > 0) {
+            trailers[trailers.length - 1][1] += ' ' + line.trim();
+        }
+    }
+    let mainSource = null;
+    const paths = [];
+    for (const [key, value] of trailers) {
+        if (key === 'main-source-commit' && SHA.test(value)) {
+            mainSource = value;
+        }
+        if (key === 'deployed-paths') {
+            paths.push(...value.split(/[\s,]+/).filter(Boolean));
+        }
+    }
+    return { mainSource, paths };
+}
+/** Whether a `Deployed-Paths` list covers a theme path. */
+const deployCovers = (deployed, file) => deployed.some((entry) => entry.endsWith('/') ? file.startsWith(entry) : entry === file);
+exports.deployCovers = deployCovers;
+
+
+/***/ }),
+
+/***/ 4861:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.preview = void 0;
+exports.semanticDifferences = semanticDifferences;
+exports.seedDecisionsTemplate = seedDecisionsTemplate;
+exports.formatSeedPlan = formatSeedPlan;
+exports.resolveSeedDecisions = resolveSeedDecisions;
+exports.applyTakeDecisions = applyTakeDecisions;
+exports.findMissingOrderIds = findMissingOrderIds;
+const crypto_1 = __nccwpck_require__(6113);
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const has = (object, name) => Object.prototype.hasOwnProperty.call(object, name);
+const clone = (value) => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+const fingerprint = (file, keys, change, main, live) => (0, crypto_1.createHash)('sha256')
+    .update(JSON.stringify([file, keys, change, main ?? null, live ?? null]))
+    .digest('hex')
+    .slice(0, 16);
+const difference = (file, keys, change, main, live) => ({
+    file,
+    key: keys,
+    keyPath: keys.length ? keys.join('.') : '<file>',
+    change,
+    ...(main !== undefined ? { main } : {}),
+    ...(live !== undefined ? { live } : {}),
+    fingerprint: fingerprint(file, keys, change, main, live),
+});
+const describe = (file, keyPath, id) => file + ': ' + keyPath + ' (#' + id + ')';
+/**
+ * The semantic differences between main's and live's version of a file: key
+ * by key, recursing into objects both sides have. Arrays are compared as
+ * whole values. Key order alone is not a difference.
+ */
+function semanticDifferences(file, main, live) {
+    if (!main.exists && !live.exists)
+        return [];
+    if (!live.exists) {
+        return [difference(file, [], 'only-on-main', main.content, undefined)];
+    }
+    if (!main.exists) {
+        return [difference(file, [], 'only-on-live', undefined, live.content)];
+    }
+    const out = [];
+    const walk = (a, b, keys) => {
+        if (JSON.stringify(a) === JSON.stringify(b))
+            return;
+        if (isPlainObject(a) && isPlainObject(b)) {
+            for (const k of Object.keys(a)) {
+                if (!has(b, k)) {
+                    out.push(difference(file, keys.concat(k), 'only-on-main', a[k], undefined));
+                }
+                else {
+                    walk(a[k], b[k], keys.concat(k));
+                }
+            }
+            for (const k of Object.keys(b)) {
+                if (!has(a, k)) {
+                    out.push(difference(file, keys.concat(k), 'only-on-live', undefined, b[k]));
+                }
+            }
+            return;
+        }
+        out.push(difference(file, keys, 'changed', a, b));
+    };
+    walk(main.content, live.content, []);
+    return out;
+}
+/** A reviewed-decisions file with every decision still open. */
+function seedDecisionsTemplate(plan) {
+    return {
+        version: 1,
+        main: plan.mainHead,
+        live: plan.liveHead,
+        decisions: plan.differences.map((d) => ({
+            file: d.file,
+            keyPath: d.keyPath,
+            change: d.change,
+            ...(d.main !== undefined ? { main: d.main } : {}),
+            ...(d.live !== undefined ? { live: d.live } : {}),
+            fingerprint: d.fingerprint,
+            decision: null,
+        })),
+    };
+}
+const preview = (value, max = 100) => {
+    if (value === undefined)
+        return '(missing)';
+    const text = JSON.stringify(value);
+    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+};
+exports.preview = preview;
+const changeLabel = {
+    changed: 'changed',
+    'only-on-main': 'only on main',
+    'only-on-live': 'only on live',
+};
+/** The human-readable report: file by file, key by key, with values. */
+function formatSeedPlan(plan, valueWidth = 140) {
+    const files = new Set(plan.differences.map((d) => d.file)).size;
+    const lines = [
+        `main ${plan.mainHead.slice(0, 12)} vs live ${plan.liveHead.slice(0, 12)}: ${plan.differences.length} difference(s) in ${files} of ${plan.files.length} file(s)`,
+    ];
+    let file = '';
+    plan.differences.forEach((d, index) => {
+        if (d.file !== file) {
+            file = d.file;
+            lines.push('', file);
+        }
+        lines.push(`  [${index + 1}] ${d.keyPath} (${changeLabel[d.change]}) #${d.fingerprint}`, `      main: ${(0, exports.preview)(d.main, valueWidth)}`, `      live: ${(0, exports.preview)(d.live, valueWidth)}`);
+    });
+    return lines.join('\n');
+}
+/**
+ * Match decisions to the plan. Every difference needs a `keep` or `take`
+ * decision, and every decision must match a current difference.
+ */
+function resolveSeedDecisions(plan, decisions) {
+    if (!decisions ||
+        decisions.version !== 1 ||
+        !Array.isArray(decisions.decisions)) {
+        throw new Error('The seed decisions file is not a version 1 decisions file.');
+    }
+    const byFingerprint = new Map();
+    const problems = [];
+    const reported = new Set();
+    const current = new Set(plan.differences.map((d) => d.fingerprint));
+    for (const item of decisions.decisions) {
+        const label = describe(item.file, item.keyPath, item.fingerprint);
+        if (!current.has(item.fingerprint)) {
+            problems.push(`stale decision for ${label}: main or live changed since it was written`);
+            continue;
+        }
+        if (item.decision !== 'keep' && item.decision !== 'take') {
+            problems.push(`no decision for ${label}; use "keep" or "take"`);
+            reported.add(item.fingerprint);
+            continue;
+        }
+        byFingerprint.set(item.fingerprint, item.decision);
+    }
+    for (const d of plan.differences) {
+        if (!byFingerprint.has(d.fingerprint) && !reported.has(d.fingerprint)) {
+            problems.push(`no decision for ${describe(d.file, d.keyPath, d.fingerprint)}`);
+        }
+    }
+    if (problems.length) {
+        throw new Error(`The seed decisions do not match main and live:\n- ${problems.join('\n- ')}`);
+    }
+    return byFingerprint;
+}
+/**
+ * Apply `take` decisions for one file to main's content. Returns the new
+ * content, or `undefined` when the file should not exist.
+ */
+function applyTakeDecisions(mainContent, liveContent, taken) {
+    let content = clone(mainContent);
+    for (const d of taken) {
+        if (d.key.length === 0) {
+            content = clone(d.live);
+            continue;
+        }
+        const parentKeys = d.key.slice(0, -1);
+        const last = d.key[d.key.length - 1];
+        let parent = content;
+        let liveParent = liveContent;
+        for (const k of parentKeys) {
+            parent = parent?.[k];
+            liveParent = liveParent?.[k];
+        }
+        if (!isPlainObject(parent)) {
+            throw new Error(`Cannot apply the decision for ${d.file}: ${d.keyPath}.`);
+        }
+        if (d.change === 'only-on-main') {
+            delete parent[last];
+        }
+        else if (has(parent, last)) {
+            parent[last] = clone(d.live);
+        }
+        else {
+            insertKey(parent, last, clone(d.live), liveParent);
+        }
+    }
+    return content;
+}
+/**
+ * IDs listed in an `order` / `block_order` array whose section / block is
+ * missing from the sibling `sections` / `blocks` object, anywhere in the
+ * content. Seed decisions are made key by key, so they can separate the two.
+ */
+function findMissingOrderIds(content) {
+    const issues = [];
+    const lists = { order: 'sections', block_order: 'blocks' };
+    const walk = (node, keys) => {
+        if (Array.isArray(node)) {
+            node.forEach((item, i) => walk(item, keys.concat(String(i))));
+            return;
+        }
+        if (!isPlainObject(node))
+            return;
+        for (const [list, collection] of Object.entries(lists)) {
+            const ids = node[list];
+            const entries = node[collection];
+            if (!Array.isArray(ids) || !isPlainObject(entries))
+                continue;
+            const missing = ids.filter((id) => typeof id !== 'string' || !has(entries, id));
+            if (missing.length > 0) {
+                issues.push(`${keys.concat(list).join('.')} lists ${missing
+                    .map((id) => JSON.stringify(id))
+                    .join(', ')}, which ${keys.concat(collection).join('.')} lacks`);
+            }
+        }
+        for (const [k, v] of Object.entries(node))
+            walk(v, keys.concat(k));
+    };
+    walk(content, []);
+    return issues;
+}
+/** Insert a key after the nearest key that precedes it in `reference`. */
+function insertKey(target, name, value, reference) {
+    const referenceKeys = isPlainObject(reference) ? Object.keys(reference) : [];
+    const keys = Object.keys(target);
+    let insertAt = keys.length;
+    const index = referenceKeys.indexOf(name);
+    if (index >= 0) {
+        insertAt = 0;
+        for (let i = index - 1; i >= 0; i--) {
+            const position = keys.indexOf(referenceKeys[i]);
+            if (position >= 0) {
+                insertAt = position + 1;
+                break;
+            }
+        }
+    }
+    keys.splice(insertAt, 0, name);
+    const values = { ...target, [name]: value };
+    for (const k of Object.keys(target))
+        delete target[k];
+    for (const k of keys)
+        target[k] = values[k];
+}
+
+
+/***/ }),
+
 /***/ 8546:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.possibleConfigFiles = exports.defaultGitMergerOptions = exports.GitMerger = exports.ArrayMerger = exports.Comparer = exports.isLocaleFile = exports.restoreDroppedKeys = exports.formatJson = exports.Merger = void 0;
+exports.semanticDifferences = exports.seedDecisionsTemplate = exports.formatSeedPlan = exports.parseDeployTrailers = exports.parseBaselineIndex = exports.BaselineError = exports.BASELINE_SEED_RECORD = exports.BASELINE_INDEX = exports.BASELINE_DIR = exports.possibleConfigFiles = exports.defaultGitMergerOptions = exports.GitMerger = exports.ArrayMerger = exports.Comparer = exports.isLocaleFile = exports.restoreDroppedKeys = exports.formatJson = exports.Merger = void 0;
 var Merger_1 = __nccwpck_require__(9484);
 Object.defineProperty(exports, "Merger", ({ enumerable: true, get: function () { return Merger_1.Merger; } }));
 var formatJson_1 = __nccwpck_require__(5111);
@@ -3605,6 +5238,17 @@ var GitMerger_1 = __nccwpck_require__(3255);
 Object.defineProperty(exports, "GitMerger", ({ enumerable: true, get: function () { return GitMerger_1.GitMerger; } }));
 Object.defineProperty(exports, "defaultGitMergerOptions", ({ enumerable: true, get: function () { return GitMerger_1.defaultGitMergerOptions; } }));
 Object.defineProperty(exports, "possibleConfigFiles", ({ enumerable: true, get: function () { return GitMerger_1.possibleConfigFiles; } }));
+var baseline_1 = __nccwpck_require__(4947);
+Object.defineProperty(exports, "BASELINE_DIR", ({ enumerable: true, get: function () { return baseline_1.BASELINE_DIR; } }));
+Object.defineProperty(exports, "BASELINE_INDEX", ({ enumerable: true, get: function () { return baseline_1.BASELINE_INDEX; } }));
+Object.defineProperty(exports, "BASELINE_SEED_RECORD", ({ enumerable: true, get: function () { return baseline_1.BASELINE_SEED_RECORD; } }));
+Object.defineProperty(exports, "BaselineError", ({ enumerable: true, get: function () { return baseline_1.BaselineError; } }));
+Object.defineProperty(exports, "parseBaselineIndex", ({ enumerable: true, get: function () { return baseline_1.parseBaselineIndex; } }));
+Object.defineProperty(exports, "parseDeployTrailers", ({ enumerable: true, get: function () { return baseline_1.parseDeployTrailers; } }));
+var seed_1 = __nccwpck_require__(4861);
+Object.defineProperty(exports, "formatSeedPlan", ({ enumerable: true, get: function () { return seed_1.formatSeedPlan; } }));
+Object.defineProperty(exports, "seedDecisionsTemplate", ({ enumerable: true, get: function () { return seed_1.seedDecisionsTemplate; } }));
+Object.defineProperty(exports, "semanticDifferences", ({ enumerable: true, get: function () { return seed_1.semanticDifferences; } }));
 
 
 /***/ }),
@@ -4240,6 +5884,8 @@ class Merger {
         this._hasConflicts = false;
         /** Paths of the `order` / `block_order` lists merged by `mergeArray`. */
         this.orderListPaths = [];
+        /** Keys both sides changed, and which side the merge kept. */
+        this.resolutions = [];
         this.ours = ours;
         this.theirs = theirs;
         this.ancestor = ancestor;
@@ -4255,6 +5901,7 @@ class Merger {
             Array.isArray(this.theirs) &&
             Array.isArray(this.ancestor);
         this.orderListPaths = [];
+        this.resolutions = [];
         const result = isArray
             ? this.mergeArray(this.ancestor, this.ours, this.theirs)
             : this.mergeObject(this.ancestor, this.ours, this.theirs);
@@ -4302,8 +5949,16 @@ class Merger {
                 else {
                     // The value was removed on one side but not the other
                     // If it was removed on their side, take theirs. Otherwise, keep ours.
+                    const remaining = theirValueExists ? theirValue : ourValue;
+                    const editedAndDeleted = JSON.stringify(remaining) !== JSON.stringify(ancestorValue);
                     if (!theirValueExists && this.deletionsAllowed) {
                         ourNode[key] = theirValue;
+                    }
+                    if (editedAndDeleted) {
+                        // Theirs deleted what ours edited: the deletion wins when allowed.
+                        // Ours deleted what theirs edited: it stays deleted.
+                        const theirsWon = !theirValueExists && this.deletionsAllowed;
+                        this.recordResolution('edit-delete', subPath, ancestorValue, ourValue, theirValue, theirsWon ? 'theirs' : 'ours');
                     }
                 }
                 continue;
@@ -4329,11 +5984,13 @@ class Merger {
                     if (ancestorValueIsArray === ourValueIsArray &&
                         this.deletionsAllowed) {
                         ourNode[key] = theirValue;
+                        this.recordResolution('conflict', subPath, ancestorValue, ourValue, theirValue, 'theirs');
                         continue;
                     }
                     // If we removed the array and they didn't, we remove it too
                     if (ancestorValueIsArray === theirValueIsArray) {
                         ourNode[key] = ourValue;
+                        this.recordResolution('conflict', subPath, ancestorValue, ourValue, theirValue, 'ours');
                         continue;
                     }
                 }
@@ -4359,11 +6016,11 @@ class Merger {
             }
             // If we get here, we have a conflict at this key
             // In this case, we take the value from the preferred branch.
-            if (this.preferred === 'ours') {
-                continue;
-            }
-            else if (this.preferred === 'theirs') {
-                ourNode[key] = theirValue;
+            if (this.preferred === 'ours' || this.preferred === 'theirs') {
+                this.recordResolution('conflict', subPath, ancestorValue, ourValue, theirValue, this.preferred);
+                if (this.preferred === 'theirs') {
+                    ourNode[key] = theirValue;
+                }
                 continue;
             }
             // No preferred branch was set, so we have to create a conflict.
@@ -4482,6 +6139,9 @@ class Merger {
             current = current[key];
         }
         return current;
+    }
+    recordResolution(kind, path, ancestor, ours, theirs, resolution) {
+        this.resolutions.push({ path, kind, resolution, ours, theirs, ancestor });
     }
     /**
      * Generate a node to indicate a conflict

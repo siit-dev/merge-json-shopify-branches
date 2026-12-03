@@ -87,6 +87,20 @@ inputs:
     required: false
     description: 'Let the live-mirror branch delete translation keys from locales/*.json. When false, keys that main has but the merge result dropped are put back.'
     default: 'false'
+  require-baseline:
+    required: false
+    description: 'Stop instead of guessing a merge base when a path has no entry in the merge baseline (.github/live-mirror-baseline/). Turn on once the repository is seeded.'
+    default: 'false'
+  live-deploy-commit-pattern:
+    required: false
+    description: 'JavaScript regular expression, without flags, matched against the full message of live-mirror commits to find deploys. Leave blank for the library default (^Sync from production).'
+  seed:
+    required: false
+    description: 'Run the baseline seed instead of a merge. Without seed-decisions-file it only reports the differences between main and live-mirror and a decisions template.'
+    default: 'false'
+  seed-decisions-file:
+    required: false
+    description: 'Seed mode: reviewed decisions file (JSON), absolute (for example under RUNNER_TEMP) or relative to the repository root. A file inside the repository must be committed, because the seed refuses a dirty work tree. The seed applies it and writes the baseline; the action then validates and commits.'
 
 outputs:
   hasConflict:
@@ -107,9 +121,24 @@ outputs:
   log:
     description: 'The output of the merge process'
     value: ${{ steps.merge-json.outputs.log }}
+  mainHead:
+    description: 'The main commit the run started from. The action commits only on top of it, and only while origin still points main at it.'
+    value: ${{ steps.merge-json.outputs.mainHead }}
   restoredLocaleKeys:
     description: 'JSON object: for each locale file, the translation keys the locale safety net kept'
     value: ${{ steps.merge-json.outputs.restoredLocaleKeys }}
+  resolvedConflicts:
+    description: 'JSON object: for each file, the conflicts and edit/delete outcomes that the preferred side resolved'
+    value: ${{ steps.merge-json.outputs.resolvedConflicts }}
+  baselineUpdated:
+    description: 'Comma-separated theme paths whose merge baseline entry advanced in this run'
+    value: ${{ steps.merge-json.outputs.baselineUpdated }}
+  seedReport:
+    description: 'Seed mode without a decisions file: the differences between main and live-mirror, path by path and key by key'
+    value: ${{ steps.merge-json.outputs.seedReport }}
+  seedDecisionsTemplate:
+    description: 'Seed mode without a decisions file: JSON for the decisions file, with every decision still null'
+    value: ${{ steps.merge-json.outputs.seedDecisionsTemplate }}
 
 runs:
   using: 'composite'
@@ -196,6 +225,10 @@ runs:
         INPUT_POST_MERGE_SCRIPT_COMMAND_CONTINUE_ON_ERROR: ${{ inputs.post-merge-script-command-continue-on-error }}
         INPUT_POSTMERGESCRIPTCOMMANDCONTINUEONERROR: ${{ inputs.postMergeScriptCommandContinueOnError }}
         INPUT_ALLOW_LOCALE_DELETIONS_FROM_LIVE: ${{ inputs.allow-locale-deletions-from-live }}
+        INPUT_REQUIRE_BASELINE: ${{ inputs.require-baseline }}
+        INPUT_LIVE_DEPLOY_COMMIT_PATTERN: ${{ inputs.live-deploy-commit-pattern }}
+        INPUT_SEED: ${{ inputs.seed }}
+        INPUT_SEED_DECISIONS_FILE: ${{ inputs.seed-decisions-file }}
       run: |
         pwd
         node dist/index.js

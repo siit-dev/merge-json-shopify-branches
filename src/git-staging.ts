@@ -15,6 +15,9 @@ export interface StageAndCommitOptions {
   commit: () => Promise<boolean>
   logger: GitStagingLogger
   executor?: GitStagingExecutor
+  // Runs on the final staged tree, after staging and before the commit.
+  // Throwing prevents the commit.
+  beforeCommit?: () => Promise<void>
 }
 
 const getErrorStatus = (error: unknown): number | null => {
@@ -52,7 +55,8 @@ export const stageAndCommitPostMergeChanges = async ({
   gitRoot,
   commit,
   logger,
-  executor = execFileSync
+  executor = execFileSync,
+  beforeCommit
 }: StageAndCommitOptions): Promise<boolean> => {
   logger.info('Staging post-merge changes...')
   executor('git', ['-C', gitRoot, 'add', '-A'], {
@@ -72,6 +76,10 @@ export const stageAndCommitPostMergeChanges = async ({
   if (!hasStagedChanges(gitRoot, executor)) {
     logger.info('No staged changes to commit after post-merge hooks.')
     return false
+  }
+
+  if (beforeCommit) {
+    await beforeCommit()
   }
 
   logger.info('Creating the commit...')
