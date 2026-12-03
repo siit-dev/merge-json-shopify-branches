@@ -48,7 +48,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - uses: siit-dev/merge-json-shopify-branches@v2.1.0
+      - uses: siit-dev/merge-json-shopify-branches@v2.1.1
 ```
 
 ## Usage with protected branches
@@ -87,7 +87,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - uses: siit-dev/merge-json-shopify-branches@v2.1.0
+      - uses: siit-dev/merge-json-shopify-branches@v2.1.1
         id: merge-json
         with:
           push-after-commit: false
