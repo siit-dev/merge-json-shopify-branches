@@ -188,7 +188,7 @@ The action owns validation and the commit, whatever a config file says:
 
 1. The merge (or the seed) runs. A conflict or a merge error publishes nothing.
 2. The post-merge hooks run. A failing hook publishes nothing, unless the hooks continue on error.
-3. Everything is staged, and Shopify Theme Check validates the final tree: every file matching `json-paths`, plus every JSON file the merge or a hook added or changed. Invalid JSON publishes nothing.
+3. The action checks the syntax of changed JSON, including schema files. Shopify Theme Check compares the clean `main` tree against the final tree after the hooks. It checks paths matching `json-paths` and changed JSON files, while skipping unchanged schema files. Existing errors are reported but do not prevent publication. New errors block publication.
 4. The action commits only on the `main` commit the run started from (the `mainHead` output, as library 1.1.0 reports it). If HEAD is no longer `main` at that commit, for example because a hook committed, or if `origin` has moved `main` since, the run fails and commits nothing. The next run merges from the new head. Without an `origin` remote, only the local head is checked.
 
 With `create-commit: false`, steps 1 to 3 still run, but nothing is staged or committed.

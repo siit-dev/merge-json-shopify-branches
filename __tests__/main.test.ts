@@ -102,7 +102,7 @@ const runActionWithInputs = async (
               }
             }),
             commit: async () => false,
-            validateJson: async () => true,
+            collectJsonValidationErrors: async () => [],
             ...instance
           }
           instances.push(merger)
@@ -425,7 +425,7 @@ describe('seed mode', () => {
       )
 
       expect(run.merger.run).not.toHaveBeenCalled()
-      expect(applySeed).toHaveBeenCalledWith(decisions)
+      expect(applySeed).toHaveBeenCalledWith(decisions, expect.any(Function))
       expect(finishOptions(run)).toEqual(
         expect.objectContaining({
           startCommit: 'seed-head',

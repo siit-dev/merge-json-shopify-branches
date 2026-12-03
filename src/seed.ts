@@ -33,7 +33,10 @@ export interface SeedResult {
 // GitMerger methods added in 1.1.0.
 export interface SeedCapableMerger {
   planSeed?: () => Promise<SeedPlan>
-  applySeed?: (decisions: unknown) => Promise<SeedResult>
+  applySeed?: (
+    decisions: unknown,
+    beforeWrite?: () => Promise<void>
+  ) => Promise<SeedResult>
 }
 
 // Module exports added in 1.1.0.
@@ -118,7 +121,8 @@ export const readSeedDecisions = (file: string): unknown => {
 export const applySeed = async (
   merger: SeedCapableMerger,
   decisionsFile: string,
-  logger: SeedLogger
+  logger: SeedLogger,
+  beforeWrite?: () => Promise<void>
 ): Promise<SeedResult> => {
   if (typeof merger.applySeed !== 'function') {
     throw unsupported()
@@ -128,5 +132,5 @@ export const applySeed = async (
   logger.info(
     `Seeding the merge baseline with the decisions in ${decisionsFile}...`
   )
-  return merger.applySeed(decisions)
+  return merger.applySeed(decisions, beforeWrite)
 }
