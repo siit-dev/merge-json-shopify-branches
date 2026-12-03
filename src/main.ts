@@ -46,6 +46,12 @@ type ActionMergerOptions = GitMergerOptions & {
   allowLocaleDeletionsFromLive?: boolean
 }
 
+// Result fields of newer library releases, for the same reason.
+type ActionMergerResult = GitMergerResult & {
+  // file -> dotted translation keys the locale safety net kept (1.0.43)
+  restoredLocaleKeys?: Record<string, string[]>
+}
+
 const unique = (values: string[]): string[] => {
   return values.filter(
     (value, index) => value && values.indexOf(value) === index
@@ -279,7 +285,7 @@ async function run(): Promise<void> {
 
     // Run the merge (commit is always deferred to this action)
     core.info('Running the GitMerger...')
-    const result: GitMergerResult = await merger.run()
+    const result: ActionMergerResult = await merger.run()
 
     let hasCommitted = false
 
@@ -312,6 +318,10 @@ async function run(): Promise<void> {
     core.setOutput('hasCommitted', hasCommitted ? 'true' : 'false')
     core.setOutput('mergedFiles', result.mergedFiles || '')
     core.setOutput('log', mergerLog.join('\n'))
+    core.setOutput(
+      'restoredLocaleKeys',
+      JSON.stringify(result.restoredLocaleKeys || {})
+    )
 
     if (result.hasConflict) {
       core.error('Conflict merging JSON files...')

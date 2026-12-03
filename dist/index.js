@@ -367,6 +367,7 @@ function run() {
             core.setOutput('hasCommitted', hasCommitted ? 'true' : 'false');
             core.setOutput('mergedFiles', result.mergedFiles || '');
             core.setOutput('log', mergerLog.join('\n'));
+            core.setOutput('restoredLocaleKeys', JSON.stringify(result.restoredLocaleKeys || {}));
             if (result.hasConflict) {
                 core.error('Conflict merging JSON files...');
                 core.setFailed('Conflict merging JSON files');

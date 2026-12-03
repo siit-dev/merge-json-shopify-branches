@@ -26,13 +26,20 @@ const actionDefinition = yaml.load(
 // once with the given action inputs and returns the options GitMerger was
 // constructed with.
 const runActionWithInputs = async (
-  inputs: Record<string, string>
+  inputs: Record<string, string>,
+  runResult: Record<string, unknown> = {
+    hasConflict: false,
+    hasErrors: false,
+    mergedFiles: []
+  }
 ): Promise<{
   mergerOptions: Record<string, unknown>
   setFailed: jest.Mock
+  outputs: Record<string, unknown>
 }> => {
   const constructed: Record<string, unknown>[] = []
   const setFailed = jest.fn()
+  const outputs: Record<string, unknown> = {}
   const allInputs: Record<string, string> = {
     'create-commit': 'false',
     ...inputs
@@ -44,7 +51,9 @@ const runActionWithInputs = async (
       info: jest.fn(),
       warning: jest.fn(),
       error: jest.fn(),
-      setOutput: jest.fn(),
+      setOutput: jest.fn((name: string, value: unknown) => {
+        outputs[name] = value
+      }),
       setFailed
     }))
     jest.doMock('@smartimpact-it/json-merge-shopify', () => ({
@@ -52,11 +61,7 @@ const runActionWithInputs = async (
         (_config: unknown, options: Record<string, unknown>) => {
           constructed.push(options)
           return {
-            run: async () => ({
-              hasConflict: false,
-              hasErrors: false,
-              mergedFiles: []
-            }),
+            run: async () => runResult,
             commit: async () => false
           }
         }
@@ -67,7 +72,7 @@ const runActionWithInputs = async (
   await new Promise(resolve => setImmediate(resolve))
 
   expect(constructed).toHaveLength(1)
-  return {mergerOptions: constructed[0], setFailed}
+  return {mergerOptions: constructed[0], setFailed, outputs}
 }
 
 describe('merger options', () => {
@@ -87,6 +92,34 @@ describe('merger options', () => {
     expect(setFailed).not.toHaveBeenCalled()
   })
 
+  test('outputs the translation keys the safety net kept', async () => {
+    const restoredLocaleKeys = {
+      'locales/en.default.json': [
+        'products.facets.active_filters_count_wrapped'
+      ]
+    }
+    const {outputs, setFailed} = await runActionWithInputs(
+      {},
+      {
+        hasConflict: false,
+        hasErrors: false,
+        mergedFiles: ['locales/en.default.json'],
+        restoredLocaleKeys
+      }
+    )
+
+    expect(JSON.parse(outputs.restoredLocaleKeys as string)).toEqual(
+      restoredLocaleKeys
+    )
+    expect(setFailed).not.toHaveBeenCalled()
+  })
+
+  test('outputs an empty object when no key was kept', async () => {
+    const {outputs} = await runActionWithInputs({})
+
+    expect(outputs.restoredLocaleKeys).toBe('{}')
+  })
+
   test('maps allow-locale-deletions-from-live into the merge step', () => {
     expect(
       actionDefinition.inputs['allow-locale-deletions-from-live'].default
@@ -96,6 +129,9 @@ describe('merger options', () => {
     )
     expect(mergeStep.env.INPUT_ALLOW_LOCALE_DELETIONS_FROM_LIVE).toBe(
       '${{ inputs.allow-locale-deletions-from-live }}'
+    )
+    expect(actionDefinition.outputs.restoredLocaleKeys.value).toBe(
+      '${{ steps.merge-json.outputs.restoredLocaleKeys }}'
     )
   })
 })
