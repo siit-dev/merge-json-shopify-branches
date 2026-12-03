@@ -145,7 +145,8 @@ const defaults = {
     'post-merge-command': '',
     postMergeCommand: '',
     'post-merge-script-command-continue-on-error': 'false',
-    postMergeScriptCommandContinueOnError: 'false'
+    postMergeScriptCommandContinueOnError: 'false',
+    'allow-locale-deletions-from-live': 'false'
 };
 const unique = (values) => {
     return values.filter((value, index) => value && values.indexOf(value) === index);
@@ -239,6 +240,7 @@ function run() {
             const verbose = getInput('verbose');
             const configFile = getInput('config-file');
             const createCommitInput = getInput('create-commit');
+            const allowLocaleDeletionsFromLive = getInput('allow-locale-deletions-from-live');
             const postMergeHooks = getPostMergeHookOptions();
             // Get the project path from current working directory
             const gitRoot = process.env.GITHUB_WORKSPACE || process.cwd();
@@ -306,6 +308,7 @@ function run() {
             core.info(`verbose: ${verbose}`);
             core.info(`configFile: ${configFile}`);
             core.info(`createCommit: ${createCommitInput}`);
+            core.info(`allowLocaleDeletionsFromLive: ${allowLocaleDeletionsFromLive}`);
             core.info(`postMergeNodeScript: ${postMergeHooks.postMergeNodeScript}`);
             core.info(`postMergeScript: ${postMergeHooks.postMergeScript}`);
             core.info(`postMergeScriptCommandContinueOnError: ${postMergeHooks.continueOnError}`);
@@ -324,7 +327,8 @@ function run() {
                 exitIfNoExistingDeployment: exitIfNoExistingDeployment === 'true',
                 runLocallyOnly: runLocallyOnly === 'true',
                 logger,
-                verbose: verbose === 'true'
+                verbose: verbose === 'true',
+                allowLocaleDeletionsFromLive: allowLocaleDeletionsFromLive === 'true'
             };
             // Initialize the merger
             core.info('\nInitializing the GitMerger...');
@@ -363,6 +367,7 @@ function run() {
             core.setOutput('hasCommitted', hasCommitted ? 'true' : 'false');
             core.setOutput('mergedFiles', result.mergedFiles || '');
             core.setOutput('log', mergerLog.join('\n'));
+            core.setOutput('restoredLocaleKeys', JSON.stringify(result.restoredLocaleKeys || {}));
             if (result.hasConflict) {
                 core.error('Conflict merging JSON files...');
                 core.setFailed('Conflict merging JSON files');
@@ -2562,6 +2567,7 @@ const fs = __importStar(__nccwpck_require__(7147));
 const path_1 = __importDefault(__nccwpck_require__(1017));
 const glob = __importStar(__nccwpck_require__(482));
 const Merger_1 = __nccwpck_require__(9484);
+const restoreDroppedKeys_1 = __nccwpck_require__(1245);
 // @ts-ignore
 const prettier_1 = __importDefault(__nccwpck_require__(4588));
 const app_root_path_1 = __importDefault(__nccwpck_require__(4808));
@@ -2589,6 +2595,7 @@ exports.defaultGitMergerOptions = {
     runLocallyOnly: false,
     ancestorIdentifier: null,
     createNewFiles: false,
+    allowLocaleDeletionsFromLive: false,
     logger: null,
     verbose: false,
 };
@@ -2606,6 +2613,8 @@ class GitMerger {
         this.chalkInstance = null;
         this.ancestorIdentifier = null;
         this.lastMergedFiles = null;
+        /** Translation keys the locale safety net kept in the last run, by file. */
+        this.restoredLocaleKeys = new Map();
         this.lastSourceCommit = null;
         /**
          * Remove the git root prefix from the file path.
@@ -2636,7 +2645,7 @@ class GitMerger {
                 ...extraOptions,
             };
         }
-        const { jsonPaths, gitRoot, createCommit, mainBranch, liveMirrorBranch, productionBranch, preferred, checkJsonValidity, failIfThemeCheckMissing, commitMessage, formatter, exitIfNoExistingDeployment, runLocallyOnly, ancestorIdentifier, createNewFiles, logger, verbose, } = mergedOptions;
+        const { jsonPaths, gitRoot, createCommit, mainBranch, liveMirrorBranch, productionBranch, preferred, checkJsonValidity, failIfThemeCheckMissing, commitMessage, formatter, exitIfNoExistingDeployment, runLocallyOnly, ancestorIdentifier, createNewFiles, allowLocaleDeletionsFromLive, logger, verbose, } = mergedOptions;
         // Get the git root as the node module root
         const projectRoot = app_root_path_1.default.toString();
         this.gitRoot = gitRoot || projectRoot;
@@ -2654,6 +2663,7 @@ class GitMerger {
         this.logger = logger;
         this.verbose = verbose;
         this.createNewFiles = createNewFiles;
+        this.allowLocaleDeletionsFromLive = !!allowLocaleDeletionsFromLive;
         if (formatter) {
             this.formatter = formatter;
         }
@@ -2713,6 +2723,7 @@ class GitMerger {
     }
     async run() {
         this.lastSourceCommit = null;
+        this.restoredLocaleKeys = new Map();
         // 0. Do we have uncommitted changes?
         let status = await this.git.status();
         if (status.files.length > 0) {
@@ -2747,6 +2758,7 @@ class GitMerger {
                     hasErrors: false,
                     mergedFiles,
                     hasConflict,
+                    restoredLocaleKeys: Object.fromEntries(this.restoredLocaleKeys),
                 };
             }
             // 5b. Check the JSON validity using theme check. Merges can sometimes create invalid JSON files. If there are errors, we will abort the commit and ask the user to fix them.
@@ -2767,6 +2779,7 @@ class GitMerger {
                 hasErrors: false,
                 mergedFiles,
                 hasConflict,
+                restoredLocaleKeys: Object.fromEntries(this.restoredLocaleKeys),
             };
         }
         catch (error) {
@@ -3034,9 +3047,11 @@ class GitMerger {
                 isMerged: false,
             };
         }
-        // Merge the files
+        // Merge the files. `Merger` changes `ours` in place, so keep a copy of
+        // main's version for the locale safety net.
         await this.logInfo(`Merging ${file}...`);
         const emptyValue = isArray ? [] : {};
+        const oursBeforeMerge = JSON.parse(JSON.stringify(ours || emptyValue));
         const merger = new Merger_1.Merger({
             ancestor: base,
             ours: ours || emptyValue,
@@ -3045,11 +3060,38 @@ class GitMerger {
             filename: file,
         });
         const merged = merger.merge();
+        await this.keepLocaleKeysDroppedByLive(file, merged, oursBeforeMerge);
         await this.saveAndCommitJsonFile(file, merged);
         return {
             hasConflict: merger.hasConflicts(),
             isMerged: true,
         };
+    }
+    /**
+     * Locale safety net: live-mirror never deletes a translation key. For
+     * `locales/*.json`, put back every key `main` had that the merge result
+     * dropped, recursively. Live may still add keys and change values, and
+     * `main` may still delete keys.
+     *
+     * This runs after the merge on purpose: `Merger`'s `deletionsAllowed` flag
+     * is not enough, because when a whole subtree on `main` equals the base the
+     * merger copies live's subtree in one step without visiting its keys.
+     *
+     * @returns the dotted paths of the keys put back
+     */
+    async keepLocaleKeysDroppedByLive(file, merged, oursBeforeMerge) {
+        if (this.allowLocaleDeletionsFromLive || !(0, restoreDroppedKeys_1.isLocaleFile)(file)) {
+            return [];
+        }
+        const restored = (0, restoreDroppedKeys_1.restoreDroppedKeys)(merged, oursBeforeMerge);
+        if (restored.length === 0) {
+            return [];
+        }
+        this.restoredLocaleKeys.set(file, restored);
+        await this.logWarning(`Kept ${restored.length} translation key(s) in ${file} that "${this.liveMirrorBranch}" no longer has (allowLocaleDeletionsFromLive is off):\n${restored
+            .map((key) => `  - ${key}`)
+            .join('\n')}`);
+        return restored;
     }
     /**
      * Get the commit hash to use as a base for the merge.
@@ -3370,10 +3412,34 @@ class GitMerger {
             return false;
         }
     }
+    /**
+     * Describe the translation keys the locale safety net kept, for the files
+     * in the commit.
+     */
+    describeRestoredLocaleKeys(files) {
+        const lines = [];
+        for (const [file, keys] of this.restoredLocaleKeys) {
+            if (!files.includes(file))
+                continue;
+            for (const key of keys)
+                lines.push(`- ${file}: ${key}`);
+        }
+        if (lines.length === 0)
+            return '';
+        const limit = 200;
+        const shown = lines.slice(0, limit);
+        if (lines.length > limit) {
+            shown.push(`- and ${lines.length - limit} more (see the run log)`);
+        }
+        return `Kept translation keys that ${this.liveMirrorBranch} no longer has (allowLocaleDeletionsFromLive is off):\n${shown.join('\n')}`;
+    }
     async buildCommitMessage(mergedFiles) {
-        const message = this.commitMessage
+        let message = this.commitMessage
             .replace('#liveMirror#', this.liveMirrorBranch)
             .replace('#files#', mergedFiles.join(', '));
+        const keptKeys = this.describeRestoredLocaleKeys(mergedFiles);
+        if (keptKeys)
+            message = `${message.trimEnd()}\n\n${keptKeys}`;
         if (!this.lastSourceCommit || mergedFiles.length === 0)
             return message;
         try {
@@ -3523,11 +3589,14 @@ exports["default"] = GitMerger;
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.possibleConfigFiles = exports.defaultGitMergerOptions = exports.GitMerger = exports.ArrayMerger = exports.Comparer = exports.formatJson = exports.Merger = void 0;
+exports.possibleConfigFiles = exports.defaultGitMergerOptions = exports.GitMerger = exports.ArrayMerger = exports.Comparer = exports.isLocaleFile = exports.restoreDroppedKeys = exports.formatJson = exports.Merger = void 0;
 var Merger_1 = __nccwpck_require__(9484);
 Object.defineProperty(exports, "Merger", ({ enumerable: true, get: function () { return Merger_1.Merger; } }));
 var formatJson_1 = __nccwpck_require__(5111);
 Object.defineProperty(exports, "formatJson", ({ enumerable: true, get: function () { return formatJson_1.formatJson; } }));
+var restoreDroppedKeys_1 = __nccwpck_require__(1245);
+Object.defineProperty(exports, "restoreDroppedKeys", ({ enumerable: true, get: function () { return restoreDroppedKeys_1.restoreDroppedKeys; } }));
+Object.defineProperty(exports, "isLocaleFile", ({ enumerable: true, get: function () { return restoreDroppedKeys_1.isLocaleFile; } }));
 var Comparer_1 = __nccwpck_require__(9267);
 Object.defineProperty(exports, "Comparer", ({ enumerable: true, get: function () { return Comparer_1.Comparer; } }));
 var ArrayMerger_1 = __nccwpck_require__(7964);
@@ -4160,10 +4229,17 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.Merger = void 0;
 const ArrayMerger_1 = __importDefault(__nccwpck_require__(7964));
 const ConflictSeparator = '<<<<<<<<>>>>>>>>';
+/** Shopify ID lists and the object holding the IDs they reference. */
+const orderedCollections = {
+    order: 'sections',
+    block_order: 'blocks',
+};
 class Merger {
     constructor({ ours, theirs, ancestor, filename, preferred, deletionsAllowed, }) {
         this.deletionsAllowed = true;
         this._hasConflicts = false;
+        /** Paths of the `order` / `block_order` lists merged by `mergeArray`. */
+        this.orderListPaths = [];
         this.ours = ours;
         this.theirs = theirs;
         this.ancestor = ancestor;
@@ -4178,9 +4254,12 @@ class Merger {
         const isArray = Array.isArray(this.ours) &&
             Array.isArray(this.theirs) &&
             Array.isArray(this.ancestor);
-        return isArray
+        this.orderListPaths = [];
+        const result = isArray
             ? this.mergeArray(this.ancestor, this.ours, this.theirs)
             : this.mergeObject(this.ancestor, this.ours, this.theirs);
+        this.removeMissingOrderIds(result);
+        return result;
     }
     /**
      * The main merge function; we call it with the 3 json objects, and then
@@ -4351,41 +4430,58 @@ class Merger {
             // So these are new values.
             resultArray.push(value);
         }
-        // Shopify checks.
+        // Shopify checks: an `order` / `block_order` list must only reference
+        // sections / blocks that exist. The sibling `sections` / `blocks` object
+        // may be merged after this list (object key order), so the check runs on
+        // the final result, in `removeMissingOrderIds()`.
         const currentKey = path[path.length - 1];
-        // Make sure we don't keep missing sections.
-        if (currentKey === 'order') {
-            const parent = this.getParentElementForPath(this.ours, path);
-            if (parent &&
-                typeof parent === 'object' &&
-                parent.hasOwnProperty('sections')) {
-                const sections = parent.sections;
-                for (let i = 0; i < resultArray.length; i++) {
-                    const sectionId = resultArray[i];
-                    // If the block doesn't exist, remove it from the array.
-                    if (!sections.hasOwnProperty(sectionId)) {
-                        resultArray.splice(i, 1);
-                    }
-                }
-            }
-        }
-        // Make sure we don't keep missing blocks.
-        if (currentKey === 'block_order') {
-            const parent = this.getParentElementForPath(this.ours, path);
-            if (parent &&
-                typeof parent === 'object' &&
-                parent.hasOwnProperty('blocks')) {
-                const blocks = parent.blocks;
-                for (let i = 0; i < resultArray.length; i++) {
-                    const blockId = resultArray[i];
-                    // If the block doesn't exist, remove it from the array.
-                    if (!blocks.hasOwnProperty(blockId)) {
-                        resultArray.splice(i, 1);
-                    }
-                }
-            }
+        if (currentKey !== undefined &&
+            Object.prototype.hasOwnProperty.call(orderedCollections, currentKey)) {
+            this.orderListPaths.push(path);
         }
         return resultArray;
+    }
+    /**
+     * Remove IDs that no longer exist from the merged `order` / `block_order`
+     * lists. Runs once the whole merge is done, so it sees the final
+     * `sections` / `blocks` objects, including entries the merge set to
+     * `undefined` (those are dropped when the result is serialized).
+     */
+    removeMissingOrderIds(root) {
+        for (const path of this.orderListPaths) {
+            const key = path[path.length - 1];
+            const parent = this.findElementForPath(root, path.slice(0, -1));
+            if (!parent ||
+                typeof parent !== 'object' ||
+                Array.isArray(parent) ||
+                !Object.prototype.hasOwnProperty.call(parent, orderedCollections[key])) {
+                continue;
+            }
+            const ids = parent[key];
+            const collection = parent[orderedCollections[key]];
+            if (!Array.isArray(ids) ||
+                !collection ||
+                typeof collection !== 'object') {
+                continue;
+            }
+            // Filter rather than splice: splicing in a forward loop skips the ID
+            // that follows each removed one.
+            parent[key] = ids.filter((id) => Object.prototype.hasOwnProperty.call(collection, id) &&
+                collection[id] !== undefined);
+        }
+    }
+    /**
+     * Get the element at a path, or undefined when the path does not exist.
+     */
+    findElementForPath(obj, path) {
+        let current = obj;
+        for (const key of path) {
+            if (current == null || typeof current !== 'object') {
+                return undefined;
+            }
+            current = current[key];
+        }
+        return current;
     }
     /**
      * Generate a node to indicate a conflict
@@ -4425,6 +4521,92 @@ class Merger {
 }
 exports.Merger = Merger;
 exports["default"] = Merger;
+
+
+/***/ }),
+
+/***/ 1245:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.restoreDroppedKeys = restoreDroppedKeys;
+exports.isLocaleFile = isLocaleFile;
+/**
+ * Locale safety net: put back every key `ours` has that a merge result
+ * dropped, recursively.
+ *
+ * The merge result may still add keys or change values; only keys that exist
+ * in `ours` and are missing from the result (or set to `undefined`, which is
+ * how `Merger` marks a deletion) are restored. A restored key keeps its
+ * position relative to the keys around it in `ours`.
+ *
+ * The result is changed in place. Returns the dotted paths of the restored
+ * keys.
+ */
+function restoreDroppedKeys(result, ours) {
+    const restored = [];
+    restore(result, ours, [], restored);
+    return restored;
+}
+/**
+ * Whether the path is a storefront locale file (`locales/*.json`), the only
+ * files the locale safety net applies to.
+ */
+function isLocaleFile(file) {
+    return /^locales\/[^/]+\.json$/.test(file.replace(/\\/g, '/'));
+}
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const hasKey = (object, key) => Object.prototype.hasOwnProperty.call(object, key) &&
+    object[key] !== undefined;
+function restore(result, ours, path, restored) {
+    if (!isPlainObject(result) || !isPlainObject(ours)) {
+        return;
+    }
+    const oursKeys = Object.keys(ours);
+    const missing = oursKeys.filter((key) => !hasKey(result, key));
+    // Keys present on both sides: look for dropped keys deeper down.
+    for (const key of oursKeys) {
+        if (hasKey(result, key)) {
+            restore(result[key], ours[key], path.concat(key), restored);
+        }
+    }
+    if (missing.length === 0) {
+        return;
+    }
+    // Rebuild the key order: each restored key goes right after the nearest key
+    // that precedes it in `ours` and is still in the result.
+    const keys = Object.keys(result).filter((key) => hasKey(result, key));
+    for (const key of missing) {
+        let insertAt = 0;
+        for (let i = oursKeys.indexOf(key) - 1; i >= 0; i--) {
+            const position = keys.indexOf(oursKeys[i]);
+            if (position >= 0) {
+                insertAt = position + 1;
+                break;
+            }
+        }
+        keys.splice(insertAt, 0, key);
+    }
+    const values = {};
+    for (const key of keys) {
+        values[key] = hasKey(result, key) ? result[key] : ours[key];
+    }
+    for (const key of Object.keys(result)) {
+        delete result[key];
+    }
+    for (const key of keys) {
+        result[key] = values[key];
+    }
+    // Report this level's keys in document order.
+    const missingSet = new Set(missing);
+    for (const key of keys) {
+        if (missingSet.has(key)) {
+            restored.push(path.concat(key).join('.'));
+        }
+    }
+}
 
 
 /***/ }),

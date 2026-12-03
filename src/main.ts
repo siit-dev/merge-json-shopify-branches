@@ -35,7 +35,21 @@ const defaults: Record<string, string> = {
   'post-merge-command': '',
   postMergeCommand: '',
   'post-merge-script-command-continue-on-error': 'false',
-  postMergeScriptCommandContinueOnError: 'false'
+  postMergeScriptCommandContinueOnError: 'false',
+  'allow-locale-deletions-from-live': 'false'
+}
+
+// Options added after the library version this action was first typed
+// against. Declaring them here keeps the wrapper compiling against any
+// library release, while the library itself ignores options it predates.
+type ActionMergerOptions = GitMergerOptions & {
+  allowLocaleDeletionsFromLive?: boolean
+}
+
+// Result fields of newer library releases, for the same reason.
+type ActionMergerResult = GitMergerResult & {
+  // file -> dotted translation keys the locale safety net kept (1.0.43)
+  restoredLocaleKeys?: Record<string, string[]>
 }
 
 const unique = (values: string[]): string[] => {
@@ -155,6 +169,9 @@ async function run(): Promise<void> {
     const verbose = getInput('verbose')
     const configFile = getInput('config-file')
     const createCommitInput = getInput('create-commit')
+    const allowLocaleDeletionsFromLive = getInput(
+      'allow-locale-deletions-from-live'
+    )
     const postMergeHooks = getPostMergeHookOptions()
 
     // Get the project path from current working directory
@@ -230,6 +247,7 @@ async function run(): Promise<void> {
     core.info(`verbose: ${verbose}`)
     core.info(`configFile: ${configFile}`)
     core.info(`createCommit: ${createCommitInput}`)
+    core.info(`allowLocaleDeletionsFromLive: ${allowLocaleDeletionsFromLive}`)
     core.info(`postMergeNodeScript: ${postMergeHooks.postMergeNodeScript}`)
     core.info(`postMergeScript: ${postMergeHooks.postMergeScript}`)
     core.info(
@@ -237,7 +255,7 @@ async function run(): Promise<void> {
     )
     core.info(`gitRoot: ${gitRoot}`)
 
-    const mergerOptions: GitMergerOptions = {
+    const mergerOptions: ActionMergerOptions = {
       gitRoot,
       jsonPaths,
       mainBranch,
@@ -251,7 +269,8 @@ async function run(): Promise<void> {
       exitIfNoExistingDeployment: exitIfNoExistingDeployment === 'true',
       runLocallyOnly: runLocallyOnly === 'true',
       logger,
-      verbose: verbose === 'true'
+      verbose: verbose === 'true',
+      allowLocaleDeletionsFromLive: allowLocaleDeletionsFromLive === 'true'
     }
 
     // Initialize the merger
@@ -266,7 +285,7 @@ async function run(): Promise<void> {
 
     // Run the merge (commit is always deferred to this action)
     core.info('Running the GitMerger...')
-    const result: GitMergerResult = await merger.run()
+    const result: ActionMergerResult = await merger.run()
 
     let hasCommitted = false
 
@@ -299,6 +318,10 @@ async function run(): Promise<void> {
     core.setOutput('hasCommitted', hasCommitted ? 'true' : 'false')
     core.setOutput('mergedFiles', result.mergedFiles || '')
     core.setOutput('log', mergerLog.join('\n'))
+    core.setOutput(
+      'restoredLocaleKeys',
+      JSON.stringify(result.restoredLocaleKeys || {})
+    )
 
     if (result.hasConflict) {
       core.error('Conflict merging JSON files...')
