@@ -145,7 +145,8 @@ const defaults = {
     'post-merge-command': '',
     postMergeCommand: '',
     'post-merge-script-command-continue-on-error': 'false',
-    postMergeScriptCommandContinueOnError: 'false'
+    postMergeScriptCommandContinueOnError: 'false',
+    'allow-locale-deletions-from-live': 'false'
 };
 const unique = (values) => {
     return values.filter((value, index) => value && values.indexOf(value) === index);
@@ -239,6 +240,7 @@ function run() {
             const verbose = getInput('verbose');
             const configFile = getInput('config-file');
             const createCommitInput = getInput('create-commit');
+            const allowLocaleDeletionsFromLive = getInput('allow-locale-deletions-from-live');
             const postMergeHooks = getPostMergeHookOptions();
             // Get the project path from current working directory
             const gitRoot = process.env.GITHUB_WORKSPACE || process.cwd();
@@ -306,6 +308,7 @@ function run() {
             core.info(`verbose: ${verbose}`);
             core.info(`configFile: ${configFile}`);
             core.info(`createCommit: ${createCommitInput}`);
+            core.info(`allowLocaleDeletionsFromLive: ${allowLocaleDeletionsFromLive}`);
             core.info(`postMergeNodeScript: ${postMergeHooks.postMergeNodeScript}`);
             core.info(`postMergeScript: ${postMergeHooks.postMergeScript}`);
             core.info(`postMergeScriptCommandContinueOnError: ${postMergeHooks.continueOnError}`);
@@ -324,7 +327,8 @@ function run() {
                 exitIfNoExistingDeployment: exitIfNoExistingDeployment === 'true',
                 runLocallyOnly: runLocallyOnly === 'true',
                 logger,
-                verbose: verbose === 'true'
+                verbose: verbose === 'true',
+                allowLocaleDeletionsFromLive: allowLocaleDeletionsFromLive === 'true'
             };
             // Initialize the merger
             core.info('\nInitializing the GitMerger...');

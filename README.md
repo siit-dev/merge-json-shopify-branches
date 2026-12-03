@@ -5,9 +5,10 @@ before invoking this composite action. It uses a private Shopify CLI 5.0.1 insta
 with a versioned cache and PATH entry, rather than a CLI already installed on the runner.
 The standalone `@shopify/theme` package is not needed.
 
-Pin the immutable v2 release commit in consumers. The `releases/v1` channel remains
-unchanged for existing projects. This release is coordinated with
-`@smartimpact-it/json-merge-shopify` 1.0.42, installed from npm and included in the
+Pin the immutable v2 release commit in consumers. The `releases/v1` channel keeps its
+own Shopify CLI setup and gets the same locale safety net, with the same default.
+This release is coordinated with
+`@smartimpact-it/json-merge-shopify` 1.0.43, installed from npm and included in the
 checked-in action bundle.
 
 The v2 code starts from released v1 (1f6b128), since `main` has diverged from the
@@ -47,7 +48,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - uses: siit-dev/merge-json-shopify-branches@v2.0.1
+      - uses: siit-dev/merge-json-shopify-branches@v2.0.2
 ```
 
 ## Usage with protected branches
@@ -86,7 +87,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - uses: siit-dev/merge-json-shopify-branches@v2.0.1
+      - uses: siit-dev/merge-json-shopify-branches@v2.0.2
         id: merge-json
         with:
           push-after-commit: false
@@ -124,8 +125,15 @@ jobs:
 | `postMergeCommand`               | Alias for `post-merge-script` | Leave blank to skip                                                                                                                                          |
 | `post-merge-script-command-continue-on-error` | Continue when the post-merge script or command fails | `false`                                                                                                                           |
 | `postMergeScriptCommandContinueOnError` | Alias for `post-merge-script-command-continue-on-error` | `false`                                                                                                                       |
+| `allow-locale-deletions-from-live` | Let `live-mirror` delete translation keys from `locales/*.json` (see [Locale safety net](#locale-safety-net)) | `false` |
 
 Automated commits include Shopify shop and editor information in the commit body when the `live-mirror` commits provide it. The title remains the configured `commit-message`. A `Shopify-Source-Commit` footer prevents older editors from being included again; on the first run, the action uses the last `[AUTOMATED]` commit time as a best-effort boundary.
+
+## Locale safety net
+
+A sync never deletes a translation key from `main`. After the merge, every key that `main` has in a `locales/*.json` file and that the merge result dropped is put back, at any depth. `live-mirror` can still add keys and change values, and `main` can still delete keys. Template, section and config files are not affected: deleting a section or block in the theme editor still reaches `main`. The merger logs the keys it put back.
+
+Set `allow-locale-deletions-from-live` to `true` to let deletions from `live-mirror` through, as before. The option needs `@smartimpact-it/json-merge-shopify` 1.0.43 or newer, which this release bundles. It is a safety net, not the fix for the merge base: value changes and template edits that `main` has not deployed yet can still be reverted until the merge-base fix, planned for v2.1.0, is enabled.
 
 ## Post-merge hooks
 

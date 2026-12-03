@@ -83,6 +83,10 @@ inputs:
     required: false
     description: 'Alias for post-merge-script-command-continue-on-error'
     default: 'false'
+  allow-locale-deletions-from-live:
+    required: false
+    description: 'Let the live-mirror branch delete translation keys from locales/*.json. When false, keys that main has but the merge result dropped are put back.'
+    default: 'false'
 
 outputs:
   hasConflict:
@@ -188,6 +192,7 @@ runs:
         INPUT_POSTMERGECOMMAND: ${{ inputs.postMergeCommand }}
         INPUT_POST_MERGE_SCRIPT_COMMAND_CONTINUE_ON_ERROR: ${{ inputs.post-merge-script-command-continue-on-error }}
         INPUT_POSTMERGESCRIPTCOMMANDCONTINUEONERROR: ${{ inputs.postMergeScriptCommandContinueOnError }}
+        INPUT_ALLOW_LOCALE_DELETIONS_FROM_LIVE: ${{ inputs.allow-locale-deletions-from-live }}
       run: |
         pwd
         node dist/index.js
