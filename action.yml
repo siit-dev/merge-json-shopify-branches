@@ -107,6 +107,9 @@ outputs:
   log:
     description: 'The output of the merge process'
     value: ${{ steps.merge-json.outputs.log }}
+  restoredLocaleKeys:
+    description: 'JSON object: for each locale file, the translation keys the locale safety net kept'
+    value: ${{ steps.merge-json.outputs.restoredLocaleKeys }}
 
 runs:
   using: 'composite'
