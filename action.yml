@@ -152,7 +152,7 @@ runs:
       shell: bash
       if: ${{ inputs.check-json-validity == 'true' }}
       run: |
-        # Both pins retain the JSON contract consumed by the bundled merger.
+        # The bundled merger reads both formats. CLI 5.2 fixes validation of app blocks.
         node <<'NODE' >> "$GITHUB_OUTPUT"
         const fs = require('node:fs');
         const path = require('node:path');
@@ -160,7 +160,7 @@ runs:
         const [major, minor] = process.versions.node.split('.').map(Number);
         let version;
         if (major > 22 || (major === 22 && minor >= 12)) {
-          version = '4.9.4';
+          version = '5.2.3';
         } else if (
           (major === 18 && minor >= 20) ||
           (major === 20 && minor >= 10) ||
