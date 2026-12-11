@@ -1,8 +1,9 @@
 # Merge Shopify JSON files — v2
 
 Version 2 requires Node 24 or newer. Run `actions/setup-node` with `node-version: 24`
-before invoking this composite action. It uses a private Shopify CLI 5.0.1 installation,
+before invoking this composite action. It uses a private Shopify CLI 5.2.3 installation,
 with a versioned cache and PATH entry, rather than a CLI already installed on the runner.
+Shopify CLI 5.2.3 fixes false missing block errors for valid app blocks.
 The standalone `@shopify/theme` package is not needed.
 
 Pin the immutable v2 release commit in consumers. The `releases/v1` channel keeps its
@@ -48,7 +49,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - uses: siit-dev/merge-json-shopify-branches@v2.1.1
+      - uses: siit-dev/merge-json-shopify-branches@v2.1.3
 ```
 
 ## Usage with protected branches
@@ -87,7 +88,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - uses: siit-dev/merge-json-shopify-branches@v2.1.1
+      - uses: siit-dev/merge-json-shopify-branches@v2.1.3
         id: merge-json
         with:
           push-after-commit: false
@@ -110,6 +111,7 @@ jobs:
 | `production-branch`              | Production branch              | `production`                                                                                                                                                 |
 | `live-mirror-branch`             | Live mirror branch             | `live-mirror`                                                                                                                                                |
 | `check-json-validity`            | Check JSON validity            | `true`                                                                                                                                                       |
+| `allow-custom-checks`            | Run custom Theme Checks        | `true`                                                                                                                                                       |
 | `formatter-command`              | Formatter command              | Leave blank to use Prettier                                                                                                                                  |
 | `commit-message`                 | Commit message                 | ` [AUTOMATED] Update JSON files from ``#liveMirror#`` branch: #files# `                                                                                      |
 | `push-after-commit`              | Push after commit              | `true`                                                                                                                                                       |
@@ -190,6 +192,8 @@ The action owns validation and the commit, whatever a config file says:
 2. The post-merge hooks run. A failing hook publishes nothing, unless the hooks continue on error.
 3. The action checks the syntax of changed JSON, including schema files. Shopify Theme Check compares the clean `main` tree against the final tree after the hooks. It checks paths matching `json-paths` and changed JSON files, while skipping unchanged schema files. Existing errors are reported but do not prevent publication. New errors block publication.
 4. The action commits only on the `main` commit the run started from (the `mainHead` output, as library 1.1.0 reports it). If HEAD is no longer `main` at that commit, for example because a hook committed, or if `origin` has moved `main` since, the run fails and commits nothing. The next run merges from the new head. Without an `origin` remote, only the local head is checked.
+
+Set `allow-custom-checks` to `false` to run only built-in checks. It defaults to `true` so Shopify Theme Check still runs the repository JavaScript checks required by `.theme-check.yml`, as older CLI versions always did. The input is the only control for allowing custom checks and overrides any `SHOPIFY_FLAG_ALLOW_CUSTOM_CHECKS` value set by the calling workflow.
 
 With `create-commit: false`, steps 1 to 3 still run, but nothing is staged or committed.
 
