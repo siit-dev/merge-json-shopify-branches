@@ -115,6 +115,7 @@ jobs:
 | `live-deploy-commit-pattern`     | JavaScript regular expression (no flags) matched against the full message of `live-mirror` commits to find deploys | Leave blank for the library default, `^Sync from production` |
 | `seed`                           | Run the baseline seed instead of a merge (see [Seeding the baseline](#seeding-the-baseline)) | `false` |
 | `fail-on-invalid-json`           | Stop on new Shopify Theme Check JSON errors (see [Publishing](#publishing)) | `true` |
+| `allow-custom-checks`            | Allow custom Shopify Theme Checks (see [Publishing](#publishing)) | `true` |
 | `seed-decisions-file`            | Seed mode: reviewed decisions file (JSON), absolute or relative to the repository root; a file inside the repository must be committed | Leave blank to only report the differences |
 
 ## Outputs
@@ -179,7 +180,9 @@ The action owns validation and the commit, whatever a config file says:
 
 With `create-commit: false`, steps 1 to 3 still run, but nothing is staged or committed.
 
-The push after the commit is a plain fast-forward, so git rejects it if `main` moves between the check and the push. On v1 the push step then logs "No changes to push" instead of failing. When `push-after-commit` is `false` and a later step pushes, that step should push without force.
+`allow-custom-checks` lets Shopify CLI `5.2.3` run the custom JavaScript checks required by the theme's `.theme-check.yml`. Set it to `false` to run only built-in checks with that CLI. It defaults to `true` because older CLI versions, including `3.70.0`, always run custom checks. The action takes this setting only from the input, overriding any `SHOPIFY_FLAG_ALLOW_CUSTOM_CHECKS` value set by the calling workflow.
+
+The push after the commit is a plain fast-forward, so git rejects it if `main` moves between the check and the push. The step exits with the status from a failed `git push`. When `push-after-commit` is `false` and a later step pushes, that step should push without force.
 
 ## Post-merge hooks
 
