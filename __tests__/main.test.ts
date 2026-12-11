@@ -187,6 +187,20 @@ describe('merger options', () => {
       )
     }
   })
+
+  test('configures custom Theme Checks in action.yml', () => {
+    const mergeStep = actionDefinition.runs.steps.find(
+      (step: any) => step.name === 'Run the merge code'
+    )
+    expect(actionDefinition.inputs['allow-custom-checks']).toMatchObject({
+      required: false,
+      default: 'true'
+    })
+    expect(mergeStep.env.SHOPIFY_FLAG_ALLOW_CUSTOM_CHECKS).toBe(
+      "${{ inputs.allow-custom-checks == 'true' && '1' || '0' }}"
+    )
+    expect(mergeStep.env).not.toHaveProperty('INPUT_ALLOW_CUSTOM_CHECKS')
+  })
 })
 
 describe('publishing after the merge', () => {

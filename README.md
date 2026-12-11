@@ -7,10 +7,10 @@ This action is used to merge Shopify JSONs between branches. It will merge the J
 When JSON validation is enabled, the action installs an exact CLI version in its own prefix without changing the caller's Node runtime:
 
 - Node 18.20.x or Node 20.10 through 22.11.x uses Shopify CLI `3.70.0`.
-- Node 22.12 or newer uses Shopify CLI `4.9.4`.
+- Node 22.12 or newer uses Shopify CLI `5.2.3`.
 - Unsupported Node versions fail before the merge. When JSON validation is disabled, no CLI is installed.
 
-Both pins retain the JSON report format consumed by the bundled merger. CLI v5 requires a separate parser migration. The cache key includes the CLI version, Node major, OS, architecture, and cache revision; restored installations are verified before use, independently of any global CLI.
+The bundled merger accepts both the legacy and CLI 5 JSON reports. CLI 5.2.3 includes the Theme Check fix for valid app block references. The cache key includes the CLI version, Node major, OS, architecture, and cache revision; restored installations are verified before use, independently of any global CLI.
 
 ## Usage
 
@@ -115,6 +115,7 @@ jobs:
 | `live-deploy-commit-pattern`     | JavaScript regular expression (no flags) matched against the full message of `live-mirror` commits to find deploys | Leave blank for the library default, `^Sync from production` |
 | `seed`                           | Run the baseline seed instead of a merge (see [Seeding the baseline](#seeding-the-baseline)) | `false` |
 | `fail-on-invalid-json`           | Stop on new Shopify Theme Check JSON errors (see [Publishing](#publishing)) | `true` |
+| `allow-custom-checks`            | Allow custom Shopify Theme Checks (see [Publishing](#publishing)) | `true` |
 | `seed-decisions-file`            | Seed mode: reviewed decisions file (JSON), absolute or relative to the repository root; a file inside the repository must be committed | Leave blank to only report the differences |
 
 ## Outputs
@@ -179,7 +180,9 @@ The action owns validation and the commit, whatever a config file says:
 
 With `create-commit: false`, steps 1 to 3 still run, but nothing is staged or committed.
 
-The push after the commit is a plain fast-forward, so git rejects it if `main` moves between the check and the push. On v1 the push step then logs "No changes to push" instead of failing. When `push-after-commit` is `false` and a later step pushes, that step should push without force.
+`allow-custom-checks` lets Shopify CLI `5.2.3` run the custom JavaScript checks required by the theme's `.theme-check.yml`. Set it to `false` to run only built-in checks with that CLI. It defaults to `true` because older CLI versions, including `3.70.0`, always run custom checks. The action takes this setting only from the input, overriding any `SHOPIFY_FLAG_ALLOW_CUSTOM_CHECKS` value set by the calling workflow.
+
+The push after the commit is a plain fast-forward, so git rejects it if `main` moves between the check and the push. The step exits with the status from a failed `git push`. When `push-after-commit` is `false` and a later step pushes, that step should push without force.
 
 ## Post-merge hooks
 

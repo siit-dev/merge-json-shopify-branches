@@ -102,6 +102,10 @@ inputs:
     required: false
     description: 'Stop on new Shopify Theme Check JSON errors. Set false to warn about those errors. Malformed changed JSON always blocks when validation is on.'
     default: 'true'
+  allow-custom-checks:
+    required: false
+    description: 'Lets Shopify Theme Check run custom JavaScript checks that the theme''s .theme-check.yml requires from the repository. With CLI 5.1 and newer, set false to run only the built-in checks.'
+    default: 'true'
   seed-decisions-file:
     required: false
     description: 'Seed mode: reviewed decisions file (JSON), absolute (for example under RUNNER_TEMP) or relative to the repository root. A file inside the repository must be committed, because the seed refuses a dirty work tree. The seed applies it and writes the baseline; the action then validates and commits.'
@@ -152,7 +156,7 @@ runs:
       shell: bash
       if: ${{ inputs.check-json-validity == 'true' }}
       run: |
-        # Both pins retain the JSON contract consumed by the bundled merger.
+        # The bundled merger reads both formats. CLI 5.2 fixes validation of app blocks.
         node <<'NODE' >> "$GITHUB_OUTPUT"
         const fs = require('node:fs');
         const path = require('node:path');
@@ -160,7 +164,7 @@ runs:
         const [major, minor] = process.versions.node.split('.').map(Number);
         let version;
         if (major > 22 || (major === 22 && minor >= 12)) {
-          version = '4.9.4';
+          version = '5.2.3';
         } else if (
           (major === 18 && minor >= 20) ||
           (major === 20 && minor >= 10) ||
@@ -293,6 +297,8 @@ runs:
         INPUT_SEED: ${{ inputs.seed }}
         INPUT_SEED_DECISIONS_FILE: ${{ inputs.seed-decisions-file }}
         INPUT_FAIL_ON_INVALID_JSON: ${{ inputs.fail-on-invalid-json }}
+        # CLI 5.1 and newer skip custom checks unless allowed, with no indication in the JSON report.
+        SHOPIFY_FLAG_ALLOW_CUSTOM_CHECKS: ${{ inputs.allow-custom-checks == 'true' && '1' || '0' }}
       run: |
         pwd
         node dist/index.js
@@ -311,4 +317,9 @@ runs:
       shell: bash
       if: ${{ inputs.push-after-commit == 'true' && steps.merge-json.outputs.hasCommitted == 'true' }}
       run: |
-        git status | grep 'Your branch is ahead' && git push && echo 'Pushed changes' || echo "No changes to push"
+        if git status | grep 'Your branch is ahead'; then
+          git push
+          echo 'Pushed changes'
+        else
+          echo "No changes to push"
+        fi

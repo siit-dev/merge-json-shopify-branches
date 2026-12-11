@@ -48,7 +48,7 @@ exec "$TEST_NODE_EXECUTABLE" "$@"
     SHOPIFY_CLI_INSTALL_PREFIX: path.join(root, 'prefix'),
     TEST_INSTALL_LOG: path.join(root, 'installs'),
     TEST_MERGE_MARKER: path.join(root, 'merged'),
-    EXPECTED_SHOPIFY_CLI_VERSION: '4.9.4'
+    EXPECTED_SHOPIFY_CLI_VERSION: '5.2.3'
   }
   return {root, env}
 }
@@ -137,9 +137,9 @@ describe('compatible CLI selection', () => {
     ['18.20.8', '3.70.0'],
     ['20.10.0', '3.70.0'],
     ['22.11.0', '3.70.0'],
-    ['22.12.0', '4.9.4'],
-    ['24.0.0', '4.9.4'],
-    ['25.0.0', '4.9.4']
+    ['22.12.0', '5.2.3'],
+    ['24.0.0', '5.2.3'],
+    ['25.0.0', '5.2.3']
   ])('Node %s selects CLI %s', (nodeVersion, cliVersion) => {
     const {env} = fixture()
     execFileSync('bash', ['-eo', 'pipefail', '-c', selection.run!], {
@@ -166,14 +166,14 @@ describe('compatible CLI selection', () => {
 })
 
 describe('isolated CLI installation', () => {
-  test.each(['missing', 'cached', 'v5'])(
+  test.each(['missing', 'cached', 'stale'])(
     'handles a %s Windows npm installation',
     state => {
       const {env} = installerFixture()
       if (state !== 'missing') {
         fakeInstall(
           env.TEST_CLI_PREFIX!,
-          state === 'v5' ? '5.0.0' : '4.9.4',
+          state === 'stale' ? '4.9.4' : '5.2.3',
           true
         )
       }
@@ -186,7 +186,7 @@ describe('isolated CLI installation', () => {
 
   test('repairs Windows shims that point at a different package', () => {
     const {env} = installerFixture()
-    fakeInstall(env.TEST_CLI_PREFIX!, '4.9.4', true)
+    fakeInstall(env.TEST_CLI_PREFIX!, '5.2.3', true)
     fs.writeFileSync(
       path.join(env.TEST_CLI_PREFIX!, 'shopify.cmd'),
       '@node other-package\\run.js\r\n'
@@ -200,21 +200,21 @@ describe('isolated CLI installation', () => {
     const result = runInstaller(env)
     expect(result.status).toBe(0)
     expect(fs.readFileSync(env.TEST_INSTALL_LOG!, 'utf8')).toContain(
-      '@shopify/cli@4.9.4'
+      '@shopify/cli@5.2.3'
     )
     expect(fs.existsSync(env.TEST_MERGE_MARKER!)).toBe(true)
   })
 
   test('an exact cached installation avoids npm', () => {
     const {env} = installerFixture()
-    fakeInstall(env.TEST_CLI_PREFIX!, '4.9.4')
+    fakeInstall(env.TEST_CLI_PREFIX!, '5.2.3')
     expect(runInstaller(env).status).toBe(0)
     expect(fs.existsSync(env.TEST_INSTALL_LOG!)).toBe(false)
   })
 
-  test('replaces a cached CLI v5 installation', () => {
+  test('replaces an older cached CLI installation', () => {
     const {env} = installerFixture()
-    fakeInstall(env.TEST_CLI_PREFIX!, '5.0.0')
+    fakeInstall(env.TEST_CLI_PREFIX!, '4.9.4')
     expect(runInstaller(env).status).toBe(0)
     expect(fs.existsSync(env.TEST_INSTALL_LOG!)).toBe(true)
     expect(
@@ -227,7 +227,7 @@ describe('isolated CLI installation', () => {
           'utf8'
         )
       ).version
-    ).toBe('4.9.4')
+    ).toBe('5.2.3')
   })
 
   test('ignores a conflicting global executable', () => {
@@ -245,7 +245,7 @@ describe('isolated CLI installation', () => {
     'repairs a %s cached executable',
     mode => {
       const {root, env} = installerFixture()
-      fakeInstall(env.TEST_CLI_PREFIX!, '4.9.4')
+      fakeInstall(env.TEST_CLI_PREFIX!, '5.2.3')
       const executable = path.join(env.TEST_CLI_PREFIX!, 'bin', 'shopify')
       fs.unlinkSync(executable)
       if (mode === 'mismatched') {
