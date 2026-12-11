@@ -25,6 +25,10 @@ inputs:
     required: false
     description: 'Check JSON validity'
     default: 'true'
+  allow-custom-checks:
+    required: false
+    description: 'Let Shopify Theme Check run custom JavaScript checks from the repository that the theme requires in .theme-check.yml. Set to false to run only the built-in checks.'
+    default: 'true'
   formatter-command:
     required: false
     description: 'Formatter command'
@@ -147,7 +151,7 @@ runs:
       shell: bash
       run: |
         node -e "if (Number(process.versions.node.split('.')[0]) < 24) { console.error('This action requires Node 24 or newer. Run actions/setup-node with node-version: 24 first.'); process.exit(1); }"
-        cli_prefix="$HOME/.npm-global-shopify/5.0.1"
+        cli_prefix="$HOME/.npm-global-shopify/5.2.3"
         echo "SHOPIFY_CLI_PREFIX=$cli_prefix" >> "$GITHUB_ENV"
         echo "$cli_prefix/node_modules/.bin" >> "$GITHUB_PATH"
 
@@ -157,18 +161,18 @@ runs:
       uses: actions/cache@v4
       with:
         path: ${{ env.SHOPIFY_CLI_PREFIX }}
-        key: shopify-cli-${{ runner.os }}-${{ runner.arch }}-5.0.1
+        key: shopify-cli-${{ runner.os }}-${{ runner.arch }}-5.2.3
 
     - name: Install Shopify CLI
       shell: bash
       if: ${{ inputs.check-json-validity == 'true' }}
       run: |
         if [ ! -x "$SHOPIFY_CLI_PREFIX/node_modules/.bin/shopify" ]; then
-          npm install --no-save --package-lock=false --prefix "$SHOPIFY_CLI_PREFIX" --no-audit --no-fund @shopify/cli@5.0.1
+          npm install --no-save --package-lock=false --prefix "$SHOPIFY_CLI_PREFIX" --no-audit --no-fund @shopify/cli@5.2.3
         fi
         installed_version=$(CI=1 SHOPIFY_CLI_NO_ANALYTICS=1 "$SHOPIFY_CLI_PREFIX/node_modules/.bin/shopify" version)
-        if [ "$installed_version" != "5.0.1" ]; then
-          echo "Expected private Shopify CLI 5.0.1; found $installed_version" >&2
+        if [ "$installed_version" != "5.2.3" ]; then
+          echo "Expected private Shopify CLI 5.2.3; found $installed_version" >&2
           exit 1
         fi
 
@@ -229,6 +233,8 @@ runs:
         INPUT_LIVE_DEPLOY_COMMIT_PATTERN: ${{ inputs.live-deploy-commit-pattern }}
         INPUT_SEED: ${{ inputs.seed }}
         INPUT_SEED_DECISIONS_FILE: ${{ inputs.seed-decisions-file }}
+        # CLI 5.1 and newer silently skip custom checks unless explicitly allowed.
+        SHOPIFY_FLAG_ALLOW_CUSTOM_CHECKS: ${{ inputs.allow-custom-checks == 'true' && '1' || '0' }}
       run: |
         pwd
         node dist/index.js

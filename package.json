@@ -1,6 +1,6 @@
 {
   "name": "merge-json-shopify-branches",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "private": true,
   "description": "GitHub action to merge json files from shopify theme branches",
   "main": "lib/main.js",
